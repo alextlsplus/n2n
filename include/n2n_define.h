@@ -129,8 +129,16 @@ enum n2n_mgmt_type {
 #define N2N_MGMT_PASSWORD  "n2n"               /* default password for management port access (so far, json only) */
 
 
-#define N2N_TCP_BACKLOG_QUEUE_SIZE   3         /* number of concurrently pending connections to be accepted */
+#define N2N_TCP_BACKLOG_QUEUE_SIZE   64        /* number of concurrently pending connections to be accepted */
                                                /* NOT the number of max. TCP connections                    */
+#define N2N_TCP_CONNECT_TIMEOUT      5         /* seconds an edge waits for its non-blocking connect()     */
+#define N2N_TCP_HANDSHAKE_TIMEOUT    30        /* seconds a supernode keeps a TCP connection that has not  */
+                                               /* delivered a single complete packet yet                   */
+#define N2N_TCP_IDLE_TIMEOUT         300       /* seconds a supernode keeps a silent TCP connection        */
+#define N2N_TCP_KEEPALIVE_IDLE       30        /* TCP keepalive: idle seconds before first probe           */
+#define N2N_TCP_KEEPALIVE_INTVL      10        /* TCP keepalive: seconds between probes                    */
+#define N2N_TCP_KEEPALIVE_CNT        3         /* TCP keepalive: number of failed probes to drop           */
+#define N2N_TCP_MAX_FRAMES_PER_READ  64        /* max packets taken from one TCP stream per loop (fairness)*/
 
 #define N2N_CLOSE_SOCKET_COUNTER_MAX 15        /* number of times of edge's reconnects to supernode after   */
                                                /* which the socket explicitly is closed before reopening    */

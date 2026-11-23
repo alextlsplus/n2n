@@ -83,27 +83,45 @@ void close_tcp_connection (n2n_sn_t *sss, n2n_tcp_connection_t *conn) {
     struct sn_community *comm, *tmp_comm;
     struct peer_info *edge, *tmp_edge;
 
-    if(!conn)
-        return;
+    if(!conn || conn->inactive)
+        return; /* do not close twice, the descriptor might have been re-used already */
 
-    // find peer by file descriptor
+    // remove all peers using this connection; leaving one would make later packets
+    // for it go to whatever new connection gets the same descriptor number
     HASH_ITER(hh, sss->communities, comm, tmp_comm) {
         HASH_ITER(hh, comm->edges, edge, tmp_edge) {
             if(edge->socket_fd == conn->socket_fd) {
-                // remove peer
                 HASH_DEL(comm->edges, edge);
                 free(edge);
-                goto close_conn; /* break - level 2 */
             }
         }
     }
 
- close_conn:
     // close the connection
     shutdown(conn->socket_fd, SHUT_RDWR);
     closesocket(conn->socket_fd);
     // forget about the connection, will be deleted later
     conn->inactive = 1;
+}
+
+
+/* remove an edge from a community, closes its tcp connection (if any) as well */
+static void sn_delete_edge (n2n_sn_t *sss, struct sn_community *comm, struct peer_info *peer) {
+
+    n2n_tcp_connection_t *conn = NULL;
+
+    if((peer->socket_fd != sss->sock) && (peer->socket_fd >= 0)) {
+        HASH_FIND_INT(sss->tcp_connections, &(peer->socket_fd), conn);
+        if(conn && !conn->inactive) {
+            shutdown(conn->socket_fd, SHUT_RDWR);
+            closesocket(conn->socket_fd);
+            conn->inactive = 1;
+        }
+    }
+
+    // always delete the peer, even if no (active) connection was found
+    HASH_DEL(comm->edges, peer);
+    free(peer);
 }
 
 
@@ -228,7 +246,6 @@ int load_allowed_sn_community (n2n_sn_t *sss) {
     struct sn_community *comm, *tmp_comm, *last_added_comm = NULL;
     struct peer_info *edge, *tmp_edge;
     node_supernode_association_t *assoc, *tmp_assoc;
-    n2n_tcp_connection_t *conn;
     time_t any_time = 0;
 
     uint32_t num_communities = 0;
@@ -264,13 +281,7 @@ int load_allowed_sn_community (n2n_sn_t *sss) {
 
             // close TCP connections, if any (also causes reconnect)
             // and delete edge from list
-            if((edge->socket_fd != sss->sock) && (edge->socket_fd >= 0)) {
-                HASH_FIND_INT(sss->tcp_connections, &(edge->socket_fd), conn);
-                close_tcp_connection(sss, conn); /* also deletes the edge */
-            } else {
-                HASH_DEL(comm->edges, edge);
-                free(edge);
-            }
+            sn_delete_edge(sss, comm, edge);
         }
 
         // remove allowed users from community
@@ -403,7 +414,7 @@ int load_allowed_sn_community (n2n_sn_t *sss) {
             // check for sub-network address
             if(has_net) {
                 if(sscanf(net_str, "%15[^/]/%hhu", ip_str, &bitlen) != 2) {
-                    traceEvent(TRACE_WARNING, "bad net/bit format '%s' for community '%c', ignoring; see comments inside community.list file",
+                    traceEvent(TRACE_WARNING, "bad net/bit format '%s' for community '%s', ignoring; see comments inside community.list file",
                                            net_str, cmn_str);
                     has_net = 0;
                 }
@@ -475,76 +486,61 @@ static ssize_t sendto_fd (n2n_sn_t *sss,
                           size_t pktsize) {
 
     ssize_t sent = 0;
-    n2n_tcp_connection_t *conn;
+    int err;
 
     sent = sendto(socket_fd, (void *)pktbuf, pktsize, 0 /* flags */,
                   socket, sizeof(struct sockaddr_in));
 
-    if((sent <= 0) && (errno)) {
-        char * c = strerror(errno);
-        traceEvent(TRACE_ERROR, "sendto failed (%d) %s", errno, c);
-#ifdef WIN32
-        traceEvent(TRACE_ERROR, "WSAGetLastError(): %u", WSAGetLastError());
-#endif
-        // if the erroneous connection is tcp, i.e. not the regular sock...
-        if((socket_fd >= 0) && (socket_fd != sss->sock)) {
-            // ...forget about the corresponding peer and the connection
-            HASH_FIND_INT(sss->tcp_connections, &socket_fd, conn);
-            close_tcp_connection(sss, conn);
-            return -1;
-        }
+    if(sent < 0) {
+        err = n2n_sock_last_error();
+        traceEvent(TRACE_ERROR, "sendto failed (%d) %s", err, n2n_sock_strerror(err));
     } else {
-            traceEvent(TRACE_DEBUG, "sendto sent=%d to ", (signed int)sent);
+        traceEvent(TRACE_DEBUG, "sendto sent=%d to ", (signed int)sent);
     }
 
     return sent;
 }
 
 
-/** Send a datagram to a network order socket of type struct sockaddr.
+/** Send a packet to a socket, UDP or one of the TCP connections.
  *
- *    @return -1 on error otherwise number of bytes sent
- */
+ *  TCP connections are non-blocking: one slow edge must not stall the whole supernode.
+ *  A packet finding the connection's send buffer full gets dropped just like UDP would.
+ *  On fatal errors, the connection only gets flagged, the main loop closes it later; so
+ *  peers referenced by callers stay valid (no use-after-free) */
 static ssize_t sendto_sock(n2n_sn_t *sss,
                            SOCKET socket_fd,
                            const struct sockaddr *socket,
                            const uint8_t *pktbuf,
                            size_t pktsize) {
 
-    ssize_t sent = 0;
-    int value = 0;
+    n2n_tcp_connection_t *conn = NULL;
+    int rc, err;
 
-    // if the connection is tcp, i.e. not the regular sock...
-    if((socket_fd >= 0) && (socket_fd != sss->sock)) {
+    // the regular udp socket
+    if((socket_fd < 0) || (socket_fd == sss->sock))
+        return sendto_fd(sss, sss->sock, socket, pktbuf, pktsize);
 
-        setsockopt(socket_fd, IPPROTO_TCP, TCP_NODELAY, &value, sizeof(value));
-        value = 1;
-#ifdef LINUX
-        setsockopt(socket_fd, IPPROTO_TCP, TCP_CORK, &value, sizeof(value));
-#endif
-
-        // prepend packet length...
-        uint16_t pktsize16 = htobe16(pktsize);
-        sent = sendto_fd(sss, socket_fd, socket, (uint8_t*)&pktsize16, sizeof(pktsize16));
-
-        if(sent <= 0)
-            return -1;
-        // ...before sending the actual data
+    // tcp
+    HASH_FIND_INT(sss->tcp_connections, &socket_fd, conn);
+    if(!conn || conn->inactive || conn->failed) {
+        errno = ENOTCONN;
+        return -1;
     }
 
-    sent = sendto_fd(sss, socket_fd, socket, pktbuf, pktsize);
-
-    // if the connection is tcp, i.e. not the regular sock...
-    if((socket_fd >= 0) && (socket_fd != sss->sock)) {
-        value = 1; /* value should still be set to 1 */
-        setsockopt(socket_fd, IPPROTO_TCP, TCP_NODELAY, &value, sizeof(value));
-#ifdef LINUX
-        value = 0;
-        setsockopt(socket_fd, IPPROTO_TCP, TCP_CORK, &value, sizeof(value));
-#endif
+    rc = n2n_tcp_stream_send(socket_fd, &conn->stream, pktbuf, pktsize);
+    if(rc < 0) {
+        err = n2n_sock_last_error();
+        traceEvent(TRACE_INFO, "tcp send failed (%d) %s, closing connection", err, n2n_sock_strerror(err));
+        conn->failed = 1;
+        return -1;
     }
+    if(rc == 0)
+        traceEvent(TRACE_DEBUG, "tcp send buffer full, dropped packet [total dropped on connection %u]",
+                                conn->stream.tx_dropped);
 
-    return sent;
+    // a congestion drop is reported as sent, it is a loss like it could happen with UDP
+    return pktsize;
 }
 
 
@@ -2277,14 +2273,7 @@ static int process_udp (n2n_sn_t * sss,
                     // 2- ... we can delete it from regular list if present (can happen)
                     HASH_FIND_PEER(comm->edges, reg.edgeMac, peer);
                     if(peer != NULL) {
-                        if((peer->socket_fd != sss->sock) && (peer->socket_fd >= 0)) {
-                            n2n_tcp_connection_t *conn;
-                            HASH_FIND_INT(sss->tcp_connections, &(peer->socket_fd), conn);
-                            close_tcp_connection(sss, conn); /* also deletes the peer */
-                        } else {
-                            HASH_DEL(comm->edges, peer);
-                            free(peer);
-                        }
+                        sn_delete_edge(sss, comm, peer);
                     }
                 }
             }
@@ -2325,14 +2314,7 @@ static int process_udp (n2n_sn_t * sss,
             HASH_FIND_PEER(comm->edges, unreg.srcMac, peer);
             if(peer != NULL) {
                 if((auth = auth_edge(&(peer->auth), &unreg.auth, NULL, comm)) == 0) {
-                    if((peer->socket_fd != sss->sock) && (peer->socket_fd >= 0)) {
-                        n2n_tcp_connection_t *conn;
-                        HASH_FIND_INT(sss->tcp_connections, &(peer->socket_fd), conn);
-                        close_tcp_connection(sss, conn); /* also deletes the peer */
-                    } else {
-                        HASH_DEL(comm->edges, peer);
-                        free(peer);
-                    }
+                    sn_delete_edge(sss, comm, peer);
                 }
             }
             break;
@@ -2484,14 +2466,7 @@ static int process_udp (n2n_sn_t * sss,
 
                     sendto_peer(sss, peer, nakbuf, encx);
 
-                    if((peer->socket_fd != sss->sock) && (peer->socket_fd >= 0)) {
-                        n2n_tcp_connection_t *conn;
-                        HASH_FIND_INT(sss->tcp_connections, &(peer->socket_fd), conn);
-                        close_tcp_connection(sss, conn); /* also deletes the peer */
-                    } else {
-                        HASH_DEL(comm->edges, peer);
-                        free(peer);
-                    }
+                    sn_delete_edge(sss, comm, peer);
                 }
             }
             break;
@@ -2707,6 +2682,38 @@ static int process_udp (n2n_sn_t * sss,
 }
 
 
+/* close tcp connections that are flagged failed, silent for too long or never
+ * delivered a packet (slow / half-open connections would occupy descriptors) */
+static void sn_tcp_housekeeping (n2n_sn_t *sss, time_t now) {
+
+    n2n_tcp_connection_t *conn, *tmp_conn;
+    n2n_sock_str_t sockbuf;
+
+    HASH_ITER(hh, sss->tcp_connections, conn, tmp_conn) {
+        if(conn->inactive)
+            continue;
+        if(conn->failed) {
+            traceEvent(TRACE_INFO, "closing failed tcp connection to [%s]", sock_to_cstr(sockbuf, (n2n_sock_t*)&conn->n2nsock));
+        } else if((!conn->last_rx) && ((now - conn->accepted) > N2N_TCP_HANDSHAKE_TIMEOUT)) {
+            traceEvent(TRACE_INFO, "closing tcp connection to [%s], no packet received within %us",
+                                   sock_to_cstr(sockbuf, (n2n_sock_t*)&conn->n2nsock), N2N_TCP_HANDSHAKE_TIMEOUT);
+        } else if(conn->last_rx && ((now - conn->last_rx) > N2N_TCP_IDLE_TIMEOUT)) {
+            traceEvent(TRACE_INFO, "closing idle tcp connection to [%s]", sock_to_cstr(sockbuf, (n2n_sock_t*)&conn->n2nsock));
+        } else
+            continue;
+        close_tcp_connection(sss, conn);
+    }
+
+    // remove inactive / already closed tcp connections from list
+    HASH_ITER(hh, sss->tcp_connections, conn, tmp_conn) {
+        if(conn->inactive) {
+            HASH_DEL(sss->tcp_connections, conn);
+            free(conn);
+        }
+    }
+}
+
+
 /** Long lived processing entry point. Split out from main to simply
  *  daemonisation on some platforms. */
 int run_sn_loop (n2n_sn_t *sss) {
@@ -2721,8 +2728,10 @@ int run_sn_loop (n2n_sn_t *sss) {
     while(*sss->keep_running) {
         int rc;
         ssize_t bread;
-        int max_sock;
+        SOCKET max_sock;
         fd_set socket_mask;
+        fd_set write_mask;
+        int use_write_mask = 0;
         n2n_tcp_connection_t *conn, *tmp_conn;
 
 #ifdef N2N_HAVE_TCP
@@ -2730,23 +2739,29 @@ int run_sn_loop (n2n_sn_t *sss) {
         n2n_sock_str_t sockbuf;
 #endif
         struct timeval wait_time;
-        time_t before, now = 0;
+        time_t now = 0;
 
         FD_ZERO(&socket_mask);
+        FD_ZERO(&write_mask);
 
         FD_SET(sss->sock, &socket_mask);
+        FD_SET(sss->mgmt_sock, &socket_mask);
+        max_sock = MAX(sss->sock, sss->mgmt_sock);
+
 #ifdef N2N_HAVE_TCP
         FD_SET(sss->tcp_sock, &socket_mask);
-#endif
-        FD_SET(sss->mgmt_sock, &socket_mask);
+        max_sock = MAX(max_sock, sss->tcp_sock);
 
-        max_sock = MAX(MAX(sss->sock, sss->mgmt_sock), sss->tcp_sock);
-
-#ifdef N2N_HAVE_TCP
         // add the tcp connections' sockets
         HASH_ITER(hh, sss->tcp_connections, conn, tmp_conn) {
-            //socket descriptor
+            if(conn->inactive || conn->failed)
+                continue;
             FD_SET(conn->socket_fd, &socket_mask);
+            // wait for room to finish a partially sent packet
+            if(conn->stream.tx_len) {
+                FD_SET(conn->socket_fd, &write_mask);
+                use_write_mask = 1;
+            }
             if(conn->socket_fd > max_sock)
                 max_sock = conn->socket_fd;
         }
@@ -2755,9 +2770,7 @@ int run_sn_loop (n2n_sn_t *sss) {
         wait_time.tv_sec = 10;
         wait_time.tv_usec = 0;
 
-        before = time(NULL);
-
-        rc = select(max_sock + 1, &socket_mask, NULL, NULL, &wait_time);
+        rc = select(max_sock + 1, &socket_mask, use_write_mask ? &write_mask : NULL, NULL, &wait_time);
 
         now = time(NULL);
 
@@ -2779,7 +2792,7 @@ int run_sn_loop (n2n_sn_t *sss) {
                   ) {
                     /* For UDP bread of zero just means no data (unlike TCP). */
                     /* The fd is no good now. Maybe we lost our interface. */
-                    traceEvent(TRACE_ERROR, "recvfrom() failed %d errno %d (%s)", bread, errno, strerror(errno));
+                    traceEvent(TRACE_ERROR, "recvfrom() failed %d errno %d (%s)", (int)bread, errno, strerror(errno));
 #ifdef WIN32
                     traceEvent(TRACE_ERROR, "WSAGetLastError(): %u", WSAGetLastError());
 #endif
@@ -2800,62 +2813,47 @@ int run_sn_loop (n2n_sn_t *sss) {
             // beware: current conn and other items of the connection list may be found
             // due for deletion while processing packets. Even OTHER connections, e.g. if
             // forwarding to another edge node fails. connections due for deletion will
-            // not immediately be deleted but marked 'inactive' for later deletion
+            // not immediately be deleted but marked 'inactive' or 'failed' for later deletion
             HASH_ITER(hh, sss->tcp_connections, conn, tmp_conn) {
-                // do not process entries that have been marked inactive, those will be deleted
-                // immediately after this loop
-                if(conn->inactive)
+                uint8_t *frame;
+                uint16_t frame_len;
+                int n;
+
+                if(conn->inactive || conn->failed)
                     continue;
 
-                if(FD_ISSET(conn->socket_fd, &socket_mask)) {
-
-                    struct sockaddr_in sender_sock;
-                    socklen_t i;
-
-                    i = sizeof(sender_sock);
-                    bread = recvfrom(conn->socket_fd,
-                                     conn->buffer + conn->position, conn->expected - conn->position, 0 /*flags*/,
-                                     (struct sockaddr *)&sender_sock, (socklen_t *)&i);
-
-                    if(bread <= 0) {
-                        traceEvent(TRACE_INFO, "closing tcp connection to [%s]", sock_to_cstr(sockbuf, (n2n_sock_t*)&sender_sock));
-                        traceEvent(TRACE_DEBUG, "recvfrom() returns %d and sees errno %d (%s)", bread, errno, strerror(errno));
-#ifdef WIN32
-                        traceEvent(TRACE_DEBUG, "WSAGetLastError(): %u", WSAGetLastError());
-#endif
-                        close_tcp_connection(sss, conn);
+                // pending output
+                if(use_write_mask && FD_ISSET(conn->socket_fd, &write_mask)) {
+                    if(n2n_tcp_stream_flush(conn->socket_fd, &conn->stream) < 0) {
+                        conn->failed = 1;
                         continue;
                     }
-                    conn->position += bread;
-
-                    if(conn->position == conn->expected) {
-                        if(conn->position == sizeof(uint16_t)) {
-                            // the prepended length has been read, preparing for the packet
-                            conn->expected += be16toh(*(uint16_t*)(conn->buffer));
-                            if(conn->expected > N2N_SN_PKTBUF_SIZE) {
-                                traceEvent(TRACE_INFO, "closing tcp connection to [%s]", sock_to_cstr(sockbuf, (n2n_sock_t*)&sender_sock));
-                                traceEvent(TRACE_DEBUG, "too many bytes in tcp packet expected");
-                                close_tcp_connection(sss, conn);
-                                continue;
-                            }
-                        } else {
-                            // full packet read, handle it
-                            process_udp(sss, (struct sockaddr_in*)&(conn->sock), conn->socket_fd,
-                                             conn->buffer + sizeof(uint16_t), conn->position - sizeof(uint16_t), now);
-
-                            // reset, await new prepended length
-                            conn->expected = sizeof(uint16_t);
-                            conn->position = 0;
-                        }
-                    }
                 }
-            }
 
-            // remove inactive / already closed tcp connections from list
-            HASH_ITER(hh, sss->tcp_connections, conn, tmp_conn) {
-                if(conn->inactive) {
-                    HASH_DEL(sss->tcp_connections, conn);
-                    free(conn);
+                if(!FD_ISSET(conn->socket_fd, &socket_mask))
+                    continue;
+
+                // drain the stream, limited number of packets per connection for fairness
+                for(n = 0; n < N2N_TCP_MAX_FRAMES_PER_READ; n++) {
+                    rc = n2n_tcp_stream_recv(conn->socket_fd, &conn->stream, &frame, &frame_len);
+                    if(rc == 0)
+                        break;
+                    if(rc < 0) {
+                        int err = n2n_sock_last_error();
+                        traceEvent(TRACE_INFO, "closing tcp connection to [%s]", sock_to_cstr(sockbuf, (n2n_sock_t*)&conn->n2nsock));
+                        traceEvent(TRACE_DEBUG, "tcp connection closed by peer, error or framing violation (%d) %s",
+                                                err, n2n_sock_strerror(err));
+                        close_tcp_connection(sss, conn);
+                        break;
+                    }
+                    conn->last_rx = now;
+                    // full packet read, handle it (copy as the stream buffer gets re-used)
+                    memcpy(pktbuf, frame, frame_len);
+                    process_udp(sss, (struct sockaddr_in*)&(conn->sock), conn->socket_fd,
+                                     pktbuf, frame_len, now);
+                    // processing could have closed or flagged this connection
+                    if(conn->inactive || conn->failed)
+                        break;
                 }
             }
 
@@ -2865,25 +2863,44 @@ int run_sn_loop (n2n_sn_t *sss) {
                 socklen_t i;
 
                 i = sizeof(sender_sock);
-                if((HASH_COUNT(sss->tcp_connections) + 4) < FD_SETSIZE) {
-                    tmp_sock = accept(sss->tcp_sock, (struct sockaddr *)&sender_sock, (socklen_t *)&i);
-                    if(tmp_sock >= 0) {
-                        conn = (n2n_tcp_connection_t*)malloc(sizeof(n2n_tcp_connection_t));
-                        if(conn) {
-                            conn->socket_fd = tmp_sock;
-                            memcpy(&(conn->sock), &sender_sock, sizeof(struct sockaddr_in));
-                            conn->inactive = 0;
-                            conn->expected = sizeof(uint16_t);
-                            conn->position = 0;
-                            HASH_ADD_INT(sss->tcp_connections, socket_fd, conn);
-                            traceEvent(TRACE_INFO, "accepted incoming TCP connection from [%s]",
-                                                   sock_to_cstr(sockbuf, (n2n_sock_t*)&sender_sock));
-                        }
+                tmp_sock = accept(sss->tcp_sock, (struct sockaddr *)&sender_sock, (socklen_t *)&i);
+                if((int)tmp_sock >= 0) {
+                    n2n_sock_t n2nsock;
+
+                    memset(&n2nsock, 0, sizeof(n2nsock));
+                    n2nsock.family = AF_INET;
+                    n2nsock.port = ntohs(sender_sock.sin_port);
+                    memcpy(&(n2nsock.addr.v4), &(sender_sock.sin_addr.s_addr), IPV4_SIZE);
+
+                    conn = NULL;
+                    // always accept (otherwise the listening socket stays readable and the loop
+                    // would spin), but close immediately if we cannot handle any more of them
+                    if(((HASH_COUNT(sss->tcp_connections) + 8) < FD_SETSIZE)
+#ifndef WIN32
+                       && (tmp_sock < FD_SETSIZE) /* select() cannot handle higher descriptors */
+#endif
+                      )
+                        conn = (n2n_tcp_connection_t*)calloc(1, sizeof(n2n_tcp_connection_t));
+
+                    if(conn) {
+                        n2n_sock_set_nonblocking(tmp_sock);
+                        n2n_tcp_tune_socket(tmp_sock);
+                        conn->socket_fd = tmp_sock;
+                        memcpy(&(conn->sock), &sender_sock, sizeof(struct sockaddr_in));
+                        memcpy(&(conn->n2nsock), &n2nsock, sizeof(n2n_sock_t));
+                        n2n_tcp_stream_reset(&conn->stream);
+                        conn->accepted = now;
+                        conn->last_rx = 0;
+                        conn->inactive = 0;
+                        conn->failed = 0;
+                        HASH_ADD_INT(sss->tcp_connections, socket_fd, conn);
+                        traceEvent(TRACE_INFO, "accepted incoming TCP connection from [%s]",
+                                               sock_to_cstr(sockbuf, &n2nsock));
+                    } else {
+                        traceEvent(TRACE_WARNING, "denied incoming TCP connection from [%s] due to max connections limit hit",
+                                                  sock_to_cstr(sockbuf, &n2nsock));
+                        closesocket(tmp_sock);
                     }
-                } else {
-                        // no space to store the socket for a new connection, close immediately
-                        traceEvent(TRACE_DEBUG, "denied incoming TCP connection from [%s] due to max connections limit hit",
-                                                sock_to_cstr(sockbuf, (n2n_sock_t*)&sender_sock));
                 }
             }
 #endif /* N2N_HAVE_TCP */
@@ -2898,7 +2915,7 @@ int run_sn_loop (n2n_sn_t *sss) {
                                  (struct sockaddr *)&sender_sock, (socklen_t *)&i);
 
                 if(bread <= 0) {
-                    traceEvent(TRACE_ERROR, "recvfrom() failed %d errno %d (%s)", bread, errno, strerror(errno));
+                    traceEvent(TRACE_ERROR, "recvfrom() failed %d errno %d (%s)", (int)bread, errno, strerror(errno));
                     *sss->keep_running = 0;
                     break;
                 }
@@ -2907,16 +2924,25 @@ int run_sn_loop (n2n_sn_t *sss) {
                 process_mgmt(sss, &sender_sock, (char *)pktbuf, bread, now);
             }
 
-        } else {
-            if(((now - before) < wait_time.tv_sec) && (*sss->keep_running)){
-                // this is no real timeout, something went wrong with one of the tcp connections (probably)
-                // close them all, edges will re-open if they detect closure
-                traceEvent(TRACE_DEBUG, "falsly claimed timeout, assuming issue with tcp connection, closing them all");
+        } else if(rc < 0) {
+            int err = n2n_sock_last_error();
+#ifdef WIN32
+            if(err != WSAEINTR) {
+#else
+            if(err != EINTR) {
+#endif
+                // most likely a bad descriptor among the tcp connections, close them all,
+                // edges will re-open if they detect closure
+                traceEvent(TRACE_WARNING, "select() failed (%d) %s, closing all tcp connections", err, n2n_sock_strerror(err));
                 HASH_ITER(hh, sss->tcp_connections, conn, tmp_conn)
                     close_tcp_connection(sss, conn);
-            } else
-                traceEvent(TRACE_DEBUG, "timeout");
-        }
+            }
+        } else
+            traceEvent(TRACE_DEBUG, "timeout");
+
+#ifdef N2N_HAVE_TCP
+        sn_tcp_housekeeping(sss, now);
+#endif
 
         re_register_and_purge_supernodes(sss, sss->federation, &last_re_reg_and_purge, now, 0 /* not forced */);
         purge_expired_communities(sss, &last_purge_edges, now);

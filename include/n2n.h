@@ -45,7 +45,6 @@
 #endif
 #define N2N_CAN_NAME_IFACE 1
 #undef N2N_HAVE_DAEMON
-#undef N2N_HAVE_TCP           /* as explained on https://github.com/ntop/n2n/pull/627#issuecomment-782093706 */
 #undef N2N_HAVE_SETUID
 #else
 #ifndef CMAKE_BUILD
@@ -221,6 +220,18 @@ char* sock_to_cstr (n2n_sock_str_t out,
                     const n2n_sock_t * sock);
 char * ip_subnet_to_str (dec_ip_bit_str_t buf, const n2n_ip_subnet_t *ipaddr);
 SOCKET open_socket (int local_port, in_addr_t address, int type);
+
+/* portable socket error handling and TCP stream framing (n2n.c) */
+int n2n_sock_last_error (void);
+int n2n_sock_would_block (int err);
+int n2n_sock_in_progress (int err);
+const char* n2n_sock_strerror (int err);
+int n2n_sock_set_nonblocking (SOCKET sock);
+void n2n_tcp_tune_socket (SOCKET sock);
+void n2n_tcp_stream_reset (n2n_tcp_stream_t *st);
+int n2n_tcp_stream_send (SOCKET sock, n2n_tcp_stream_t *st, const uint8_t *buf, size_t len);
+int n2n_tcp_stream_flush (SOCKET sock, n2n_tcp_stream_t *st);
+int n2n_tcp_stream_recv (SOCKET sock, n2n_tcp_stream_t *st, uint8_t **frame, uint16_t *frame_len);
 int sock_equal (const n2n_sock_t * a,
                 const n2n_sock_t * b);
 

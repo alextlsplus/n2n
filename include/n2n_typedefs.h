@@ -688,6 +688,20 @@ struct n2n_edge_stats {
     uint32_t rx_sup_broadcast;
 };
 
+/* framing state of one TCP stream carrying n2n packets, each one prepended by its
+ * length as 16 bit big endian value. sockets using this are non-blocking: a frame
+ * that cannot be written completely is kept in tx_buf and finished later, a frame
+ * that finds the socket's send buffer full is dropped (just like UDP would do) */
+typedef struct n2n_tcp_stream {
+    uint16_t rx_expected;                                 /* bytes expected in rx_buf (incl. length prefix) */
+    uint16_t rx_position;                                 /* bytes already read into rx_buf */
+    uint16_t tx_len;                                      /* length of a partially sent frame in tx_buf, 0 if none */
+    uint16_t tx_position;                                 /* bytes of that frame already sent */
+    uint32_t tx_dropped;                                  /* frames dropped due to full send buffer */
+    uint8_t  rx_buf[N2N_PKT_BUF_SIZE + sizeof(uint16_t)];
+    uint8_t  tx_buf[N2N_PKT_BUF_SIZE + sizeof(uint16_t)];
+} n2n_tcp_stream_t;
+
 struct n2n_edge {
     n2n_edge_conf_t         conf;
 
@@ -709,6 +723,15 @@ struct n2n_edge {
     int                              sock;
     int                              close_socket_counter;               /**< counter for close-event before re-opening */
     int                              udp_mgmt_sock;                      /**< socket for status info. */
+
+    /* TCP connection to supernode (-S2) */
+    n2n_tcp_stream_t                 tcp;                                /**< framing state of the TCP stream */
+    uint8_t                          tcp_connected;                      /**< non-blocking connect() has completed */
+    uint8_t                          tcp_failed;                         /**< fatal TCP error seen, main loop will reconnect */
+    time_t                           tcp_connect_start;                  /**< when connect() was issued */
+#ifdef WIN32
+    CRITICAL_SECTION                 tcp_lock;                           /**< tap reading thread and main thread both send */
+#endif
 
 #ifndef SKIP_MULTICAST_PEERS_DISCOVERY
     n2n_sock_t                       multicast_peer;                     /**< Multicast peer group (for local edges) */
@@ -798,10 +821,12 @@ struct sn_community_regular_expression {
 typedef struct n2n_tcp_connection {
     int    socket_fd;       /* file descriptor for tcp socket */
     struct sockaddr sock;   /* network order socket */
+    n2n_sock_t n2nsock;     /* same, for logging */
 
-    uint16_t expected;                                    /* number of bytes expected to be read */
-    uint16_t position;                                    /* current position in the buffer */
-    uint8_t  buffer[N2N_PKT_BUF_SIZE + sizeof(uint16_t)]; /* buffer for data collected from tcp socket incl. prepended length */
+    n2n_tcp_stream_t stream;                              /* framing state, rx and pending tx data */
+    time_t   accepted;                                    /* time the connection was accepted */
+    time_t   last_rx;                                     /* time the last complete packet was received, 0 if none yet */
+    uint8_t  failed;                                      /* fatal error seen while sending, to be closed by main loop */
     uint8_t  inactive;                                    /* connection not be handled if set, already closed and to be deleted soon */
 
     UT_hash_handle hh; /* makes this structure hashable */

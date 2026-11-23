@@ -678,7 +678,7 @@ static int setOption (int optkey, char *optargument, n2n_tuntap_priv_config_t *e
             n2n_route_t route;
 
             if(sscanf(optargument, "%63[^/]/%hhd:%63s", cidr_net, &route.net_bitlen, gateway) != 3) {
-                traceEvent(TRACE_WARNING, "bad cidr/gateway format '%d'", optargument);
+                traceEvent(TRACE_WARNING, "bad cidr/gateway format '%s'", optargument);
                 return 2;
             }
 

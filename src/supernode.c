@@ -613,6 +613,9 @@ int main (int argc, char * const argv[]) {
         traceEvent(TRACE_NORMAL, "supernode opened TCP %u (aux)", sss_node.lport);
     }
 
+    // non-blocking: accept() must not hang if a connection got reset between select() and accept()
+    n2n_sock_set_nonblocking(sss_node.tcp_sock);
+
     if(-1 == listen(sss_node.tcp_sock, N2N_TCP_BACKLOG_QUEUE_SIZE)) {
         traceEvent(TRACE_ERROR, "failed to listen on auxiliary TCP socket, %s", strerror(errno));
         exit(-2);

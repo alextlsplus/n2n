@@ -54,10 +54,258 @@ SOCKET open_socket (int local_port, in_addr_t address, int type /* 0 = UDP, TCP 
 
     if(bind(sock_fd,(struct sockaddr*) &local_address, sizeof(local_address)) == -1) {
         traceEvent(TRACE_ERROR, "Bind error on local port %u [%s]\n", local_port, strerror(errno));
+        closesocket(sock_fd); /* do not leak the descriptor */
         return(-1);
     }
 
     return(sock_fd);
+}
+
+
+/* ************************************** */
+
+
+/* portable socket error helpers: Windows does not report socket errors through errno */
+int n2n_sock_last_error (void) {
+
+#ifdef WIN32
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+
+int n2n_sock_would_block (int err) {
+
+#ifdef WIN32
+    return (err == WSAEWOULDBLOCK) || (err == WSAEINTR);
+#else
+    return (err == EAGAIN) || (err == EWOULDBLOCK) || (err == EINTR);
+#endif
+}
+
+
+int n2n_sock_in_progress (int err) {
+
+#ifdef WIN32
+    return (err == WSAEWOULDBLOCK) || (err == WSAEINPROGRESS) || (err == WSAEALREADY);
+#else
+    return (err == EINPROGRESS) || (err == EALREADY) || (err == EINTR);
+#endif
+}
+
+
+const char* n2n_sock_strerror (int err) {
+
+#ifdef WIN32
+    static char buf[160];
+    buf[0] = '\0';
+    FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, err,
+                   MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), buf, sizeof(buf), NULL);
+    return buf;
+#else
+    return strerror(err);
+#endif
+}
+
+
+int n2n_sock_set_nonblocking (SOCKET sock) {
+
+#ifdef WIN32
+    u_long value = 1;
+    return (ioctlsocket(sock, FIONBIO, &value) == 0) ? 0 : -1;
+#else
+    int flags = fcntl(sock, F_GETFL, 0);
+    if(flags < 0)
+        return -1;
+    return (fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0) ? 0 : -1;
+#endif
+}
+
+
+/* low latency (no Nagle) and keepalive so dead connections get detected
+ * even if the peer vanished without FIN/RST, e.g. NAT state loss */
+void n2n_tcp_tune_socket (SOCKET sock) {
+
+    int value = 1;
+
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (char *)&value, sizeof(value));
+    setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, (char *)&value, sizeof(value));
+#if defined(TCP_KEEPIDLE)
+    value = N2N_TCP_KEEPALIVE_IDLE;
+    setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, (char *)&value, sizeof(value));
+#elif defined(TCP_KEEPALIVE) /* macOS */
+    value = N2N_TCP_KEEPALIVE_IDLE;
+    setsockopt(sock, IPPROTO_TCP, TCP_KEEPALIVE, (char *)&value, sizeof(value));
+#endif
+#if defined(TCP_KEEPINTVL)
+    value = N2N_TCP_KEEPALIVE_INTVL;
+    setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, (char *)&value, sizeof(value));
+#endif
+#if defined(TCP_KEEPCNT)
+    value = N2N_TCP_KEEPALIVE_CNT;
+    setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, (char *)&value, sizeof(value));
+#endif
+}
+
+
+void n2n_tcp_stream_reset (n2n_tcp_stream_t *st) {
+
+    st->rx_expected = sizeof(uint16_t);
+    st->rx_position = 0;
+    st->tx_len = 0;
+    st->tx_position = 0;
+}
+
+
+static ssize_t tcp_send_raw (SOCKET sock, const uint8_t *buf, size_t len) {
+
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL; /* never die from SIGPIPE, e.g. if embedded without SIG_IGN */
+#endif
+    return send(sock, (const char *)buf, len, flags);
+}
+
+
+/* try to finish sending a partially sent frame
+ * returns 1 if nothing is pending (anymore), 0 if still pending, -1 on fatal error */
+int n2n_tcp_stream_flush (SOCKET sock, n2n_tcp_stream_t *st) {
+
+    ssize_t sent;
+    int err;
+
+    while(st->tx_position < st->tx_len) {
+        sent = tcp_send_raw(sock, st->tx_buf + st->tx_position, st->tx_len - st->tx_position);
+        if(sent < 0) {
+            err = n2n_sock_last_error();
+            if(n2n_sock_would_block(err))
+                return 0;
+            return -1;
+        }
+        if(sent == 0)
+            return 0;
+        st->tx_position += sent;
+    }
+
+    st->tx_len = 0;
+    st->tx_position = 0;
+
+    return 1;
+}
+
+
+/* send one packet as length-prefixed frame (in a single send() call)
+ * returns 1 if sent or queued for completion, 0 if dropped due to congestion, -1 on fatal error */
+int n2n_tcp_stream_send (SOCKET sock, n2n_tcp_stream_t *st, const uint8_t *buf, size_t len) {
+
+    uint8_t frame[N2N_PKT_BUF_SIZE + sizeof(uint16_t)];
+    size_t frame_len = len + sizeof(uint16_t);
+    uint16_t len16;
+    ssize_t sent;
+    int ret, err;
+
+    if((len == 0) || (len > N2N_PKT_BUF_SIZE))
+        return 0; /* cannot be framed, receiver would treat it as protocol violation */
+
+    // a previous frame needs to be completed first to keep the stream in sync
+    if(st->tx_len) {
+        ret = n2n_tcp_stream_flush(sock, st);
+        if(ret < 0)
+            return -1;
+        if(ret == 0) {
+            st->tx_dropped++;
+            return 0;
+        }
+    }
+
+    len16 = htobe16((uint16_t)len);
+    memcpy(frame, &len16, sizeof(len16));
+    memcpy(frame + sizeof(uint16_t), buf, len);
+
+    sent = tcp_send_raw(sock, frame, frame_len);
+    if(sent < 0) {
+        err = n2n_sock_last_error();
+        if(n2n_sock_would_block(err)) {
+            // nothing of it went out, so the stream is still in sync: drop like UDP would
+            st->tx_dropped++;
+            return 0;
+        }
+        return -1;
+    }
+
+    if((size_t)sent < frame_len) {
+        // keep the rest, it MUST go out before anything else
+        memcpy(st->tx_buf, frame, frame_len);
+        st->tx_len = frame_len;
+        st->tx_position = sent;
+    }
+
+    return 1;
+}
+
+
+/* read from a non-blocking TCP socket
+ * returns 1 if a complete packet is available (frame / frame_len point into st->rx_buf and stay
+ * valid until the next call), 0 if more data is needed, -1 if the connection was closed or failed
+ * or the peer violated the framing */
+int n2n_tcp_stream_recv (SOCKET sock, n2n_tcp_stream_t *st, uint8_t **frame, uint16_t *frame_len) {
+
+    ssize_t bread;
+    uint16_t len16;
+    int err;
+
+    // a complete frame was handed out by the previous call, start over
+    if((st->rx_position == st->rx_expected) && (st->rx_expected > sizeof(uint16_t))) {
+        st->rx_expected = sizeof(uint16_t);
+        st->rx_position = 0;
+    }
+
+    while(1) {
+        bread = recv(sock, (char *)(st->rx_buf + st->rx_position), st->rx_expected - st->rx_position, 0);
+
+        if(bread == 0) {
+            /* orderly shutdown by peer, make sure no stale error gets reported */
+#ifdef WIN32
+            WSASetLastError(0);
+#endif
+            errno = 0;
+            return -1;
+        }
+
+        if(bread < 0) {
+            err = n2n_sock_last_error();
+            if(n2n_sock_would_block(err))
+                return 0;
+            return -1;
+        }
+
+        st->rx_position += bread;
+        if(st->rx_position < st->rx_expected)
+            continue; /* try to get more, maybe it is already there */
+
+        if(st->rx_expected == sizeof(uint16_t)) {
+            // length prefix complete
+            memcpy(&len16, st->rx_buf, sizeof(len16));
+            len16 = be16toh(len16);
+            if((len16 == 0) || (len16 > N2N_PKT_BUF_SIZE)) {
+                /* framing violation, cannot resync */
+#ifdef WIN32
+                WSASetLastError(WSAEMSGSIZE);
+#endif
+                errno = EMSGSIZE;
+                return -1;
+            }
+            st->rx_expected += len16;
+            continue;
+        }
+
+        // full frame
+        *frame = st->rx_buf + sizeof(uint16_t);
+        *frame_len = st->rx_expected - sizeof(uint16_t);
+        return 1;
+    }
 }
 
 
@@ -216,7 +464,7 @@ uint32_t bitlen2mask (uint8_t bitlen) {
     uint32_t mask = 0;
 
     for (i = 1; i <= bitlen; ++i) {
-        mask |= 1 << (32 - i);
+        mask |= (uint32_t)1 << (32 - i);
     }
 
     return mask;
@@ -772,7 +1020,8 @@ int sock_equal (const n2n_sock_t * a,
 int memrnd (uint8_t *address, size_t len) {
 
     for(; len >= 4; len -= 4) {
-        *(uint32_t*)address = n2n_rand();
+        uint32_t r = n2n_rand();
+        memcpy(address, &r, sizeof(r)); /* address may be unaligned */
         address += 4;
     }
 

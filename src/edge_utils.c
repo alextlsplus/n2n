@@ -31,6 +31,7 @@ int resolve_check (n2n_resolve_parameter_t *param, uint8_t resolution_request, t
 int resolve_cancel_thread (n2n_resolve_parameter_t *param);
 
 static const char * supernode_ip (const n2n_edge_t * eee);
+void supernode_disconnect (n2n_edge_t *eee);
 static void send_register (n2n_edge_t *eee, const n2n_sock_t *remote_peer, const n2n_mac_t peer_mac, n2n_cookie_t cookie);
 
 static void check_peer_registration_needed (n2n_edge_t *eee,
@@ -254,10 +255,8 @@ int supernode_connect (n2n_edge_t *eee) {
     n2n_sock_t local_sock;
     n2n_sock_str_t sockbuf;
 
-    if((eee->conf.connect_tcp) && (eee->sock >= 0)) {
-        closesocket(eee->sock);
-        eee->sock = -1;
-    }
+    if((eee->conf.connect_tcp) && (eee->sock >= 0))
+        supernode_disconnect(eee);
 
     if(eee->sock < 0) {
 
@@ -277,20 +276,34 @@ int supernode_connect (n2n_edge_t *eee) {
 
         fill_sockaddr((struct sockaddr*)&sn_sock, sizeof(sn_sock), &eee->curr_sn->sock);
 
-        // set tcp socket to O_NONBLOCK so connect does not hang
-        // requires checking the socket for readiness before sending and receving
+        // tcp socket is non-blocking so connect() does not hang the edge; the main loop
+        // detects completion (writeability) and then (re-)registers with the supernode
         if(eee->conf.connect_tcp) {
-#ifdef WIN32
-            u_long value = 1;
-            ioctlsocket(eee->sock, FIONBIO, &value);
-#else
-            fcntl(eee->sock, F_SETFL, O_NONBLOCK);
-#endif
-            if((connect(eee->sock, (struct sockaddr*)&(sn_sock), sizeof(struct sockaddr)) < 0)
-               && (errno != EINPROGRESS)) {
-                eee->sock = -1;
-                return -1;
+            int err;
+
+            n2n_tcp_stream_reset(&eee->tcp);
+            eee->tcp_connected = 0;
+            eee->tcp_failed = 0;
+            eee->tcp_connect_start = time(NULL);
+
+            if(n2n_sock_set_nonblocking(eee->sock) < 0)
+                traceEvent(TRACE_WARNING, "could not set tcp socket to non-blocking mode");
+            n2n_tcp_tune_socket(eee->sock);
+
+            if(connect(eee->sock, (struct sockaddr*)&(sn_sock), sizeof(struct sockaddr_in)) == 0) {
+                eee->tcp_connected = 1;
+            } else {
+                err = n2n_sock_last_error();
+                if(!n2n_sock_in_progress(err)) {
+                    traceEvent(TRACE_WARNING, "tcp connect to supernode [%s] failed: %s",
+                                              supernode_ip(eee), n2n_sock_strerror(err));
+                    closesocket(eee->sock); /* do not leak the descriptor */
+                    eee->sock = -1;
+                    return -1;
+                }
             }
+            traceEvent(TRACE_INFO, "tcp connection to supernode [%s] %s",
+                                   supernode_ip(eee), eee->tcp_connected ? "established" : "in progress");
         }
 
         if(eee->conf.tos) {
@@ -337,9 +350,17 @@ int supernode_connect (n2n_edge_t *eee) {
 void supernode_disconnect (n2n_edge_t *eee) {
 
     if(eee->sock >= 0) {
+        if(eee->conf.connect_tcp)
+            shutdown(eee->sock, SHUT_RDWR);
         closesocket(eee->sock);
         eee->sock = -1;
     }
+
+    // a new connection must start with a clean stream state, otherwise left-overs
+    // of a partially received/sent packet would de-synchronize the framing
+    n2n_tcp_stream_reset(&eee->tcp);
+    eee->tcp_connected = 0;
+    eee->tcp_failed = 0;
 }
 
 
@@ -470,6 +491,10 @@ n2n_edge_t* edge_init (const n2n_edge_conf_t *conf, int *rv) {
     // on trying to close them (open_sockets does so for also being able to RE-open the sockets
     // if called in-between, see "Supernode not responding" in update_supernode_reg(...)
     eee->sock = -1;
+    n2n_tcp_stream_reset(&eee->tcp);
+#ifdef WIN32
+    InitializeCriticalSection(&eee->tcp_lock);
+#endif
     eee->udp_mgmt_sock = -1;
 #ifndef SKIP_MULTICAST_PEERS_DISCOVERY
     eee->udp_multicast_sock = -1;
@@ -525,9 +550,10 @@ static int is_valid_peer_sock (const n2n_sock_t *sock) {
 
     switch(sock->family) {
         case AF_INET: {
-            uint32_t *a = (uint32_t*)sock->addr.v4;
+            uint32_t a;
 
-            if(*a != htonl(localhost_v4))
+            memcpy(&a, sock->addr.v4, sizeof(a)); /* may be unaligned */
+            if(a != htonl(localhost_v4))
                 return(1);
         }
         break;
@@ -990,62 +1016,83 @@ static void check_known_peer_sock_change (n2n_edge_t *eee,
 
 /* ************************************** */
 
-/** Send a datagram to a socket file descriptor */
+#ifdef WIN32
+/* on Windows, the tap reading thread sends as well: keep frames of a TCP stream from interleaving */
+#define EDGE_TCP_LOCK(eee)   EnterCriticalSection(&((eee)->tcp_lock))
+#define EDGE_TCP_UNLOCK(eee) LeaveCriticalSection(&((eee)->tcp_lock))
+#else
+#define EDGE_TCP_LOCK(eee)
+#define EDGE_TCP_UNLOCK(eee)
+#endif
+
+
+/** Send a datagram to a socket file descriptor (UDP only) */
 static ssize_t sendto_fd (n2n_edge_t *eee, const void *buf,
                           size_t len, struct sockaddr_in *dest) {
 
     ssize_t sent = 0;
-    int rc = 1;
+    int err;
 
-    // if required (tcp), wait until writeable as soket is set to O_NONBLOCK, could require
-    // some wait time directly after re-opening
-    if(eee->conf.connect_tcp) {
-        fd_set socket_mask;
-        struct timeval wait_time;
+    sent = sendto(eee->sock, buf, len, 0 /*flags*/,
+                  (struct sockaddr *)dest, sizeof(struct sockaddr_in));
 
-        FD_ZERO(&socket_mask);
-        FD_SET(eee->sock, &socket_mask);
-        wait_time.tv_sec = 0;
-        wait_time.tv_usec = 500000;
-        rc = select(eee->sock + 1, NULL, &socket_mask, NULL, &wait_time);
-    }
-
-    if(rc > 0) {
-
-        sent = sendto(eee->sock, buf, len, 0 /*flags*/,
-                      (struct sockaddr *)dest, sizeof(struct sockaddr_in));
-
-        if((sent <= 0) && (errno)) {
-            char * c = strerror(errno);
-            // downgrade to TRACE_DEBUG in case of custom AF_INVALID, i.e. supernode not resolved yet
-            if(errno == EAFNOSUPPORT /* 93 */) {
-                traceEvent(TRACE_DEBUG, "sendto failed (%d) %s", errno, c);
-#ifdef WIN32
-                traceEvent(TRACE_DEBUG, "WSAGetLastError(): %u", WSAGetLastError());
-#endif
-            } else {
-                traceEvent(TRACE_WARNING, "sendto failed (%d) %s", errno, c);
-#ifdef WIN32
-                traceEvent(TRACE_WARNING, "WSAGetLastError(): %u", WSAGetLastError());
-#endif
-            }
-
-            if(eee->conf.connect_tcp) {
-                supernode_disconnect(eee);
-                eee->sn_wait = 1;
-                traceEvent(TRACE_DEBUG, "disconnected supernode due to sendto() error");
-                return -1;
-            }
-        } else {
-            traceEvent(TRACE_DEBUG, "sent=%d to ", (signed int)sent);
-        }
+    if(sent < 0) {
+        err = n2n_sock_last_error();
+        // downgrade to TRACE_DEBUG in case of custom AF_INVALID, i.e. supernode not resolved yet
+        if(err == EAFNOSUPPORT /* 93 */)
+            traceEvent(TRACE_DEBUG, "sendto failed (%d) %s", err, n2n_sock_strerror(err));
+        else
+            traceEvent(TRACE_WARNING, "sendto failed (%d) %s", err, n2n_sock_strerror(err));
     } else {
-        supernode_disconnect(eee);
-        eee->sn_wait = 1;
-        traceEvent(TRACE_DEBUG, "disconnected supernode due to select() timeout");
-        return -1;
+        traceEvent(TRACE_DEBUG, "sent=%d to ", (signed int)sent);
     }
+
     return sent;
+}
+
+
+/** Send a packet through the TCP connection to the supernode
+ *  a full send buffer drops the packet (like UDP would), fatal errors flag the
+ *  connection for re-establishment by the main loop */
+static ssize_t sendto_tcp (n2n_edge_t *eee, const void *buf, size_t len) {
+
+    ssize_t ret = -1;
+    int rc;
+
+    EDGE_TCP_LOCK(eee);
+
+    if((eee->sock < 0) || eee->tcp_failed) {
+        ret = 0;
+        goto out;
+    }
+
+    if(!eee->tcp_connected) {
+        // connect() still in progress, nothing can be sent yet; registration
+        // will be sent as soon as the connection is established
+        traceEvent(TRACE_DEBUG, "tcp connection not established yet, dropping packet");
+        ret = 0;
+        goto out;
+    }
+
+    rc = n2n_tcp_stream_send(eee->sock, &eee->tcp, buf, len);
+    if(rc > 0) {
+        ret = len;
+        traceEvent(TRACE_DEBUG, "sent=%d via tcp", (signed int)len);
+    } else if(rc == 0) {
+        ret = 0;
+        traceEvent(TRACE_DEBUG, "tcp send buffer full, dropped packet of %u bytes [total dropped %u]",
+                                (unsigned int)len, eee->tcp.tx_dropped);
+    } else {
+        int err = n2n_sock_last_error();
+        traceEvent(TRACE_WARNING, "tcp send to supernode failed (%d) %s", err, n2n_sock_strerror(err));
+        eee->tcp_failed = 1; /* main loop disconnects and reconnects */
+        ret = -1;
+    }
+
+ out:
+    EDGE_TCP_UNLOCK(eee);
+
+    return ret;
 }
 
 
@@ -1054,50 +1101,23 @@ static ssize_t sendto_sock (n2n_edge_t *eee, const void * buf,
                             size_t len, const n2n_sock_t * dest) {
 
     struct sockaddr_in peer_addr;
-    ssize_t sent;
-    int value = 0;
 
     if(!dest->family)
         // invalid socket
         return 0;
 
+    if(eee->conf.connect_tcp)
+        // everything goes to the supernode we are connected to, dest is irrelevant
+        return sendto_tcp(eee, buf, len);
+
     if(eee->sock < 0)
-        // invalid socket file descriptor, e.g. TCP unconnected has fd of '-1'
+        // invalid socket file descriptor
         return 0;
 
     // network order socket
     fill_sockaddr((struct sockaddr *) &peer_addr, sizeof(peer_addr), dest);
 
-    // if the connection is tcp, i.e. not the regular sock...
-    if(eee->conf.connect_tcp) {
-
-        setsockopt(eee->sock, IPPROTO_TCP, TCP_NODELAY, &value, sizeof(value));
-        value = 1;
-#ifdef LINUX
-        setsockopt(eee->sock, IPPROTO_TCP, TCP_CORK, &value, sizeof(value));
-#endif
-
-        // prepend packet length...
-        uint16_t pktsize16 = htobe16(len);
-        sent = sendto_fd(eee, (uint8_t*)&pktsize16, sizeof(pktsize16), &peer_addr);
-
-        if(sent <= 0)
-            return -1;
-        // ...before sending the actual data
-    }
-    sent = sendto_fd(eee, buf, len, &peer_addr);
-
-    // if the connection is tcp, i.e. not the regular sock...
-    if(eee->conf.connect_tcp) {
-        value = 1; /* value should still be set to 1 */
-        setsockopt(eee->sock, IPPROTO_TCP, TCP_NODELAY, &value, sizeof(value));
-#ifdef LINUX
-        value = 0;
-        setsockopt(eee->sock, IPPROTO_TCP, TCP_CORK, &value, sizeof(value));
-#endif
-    }
-
-    return sent;
+    return sendto_fd(eee, buf, len, &peer_addr);
 }
 
 
@@ -1549,7 +1569,8 @@ void update_supernode_reg (n2n_edge_t * eee, time_t now) {
         // this can only be done, if working on some unprivileged port and/or having sufficent
         // privileges. as we are not able to check for sufficent privileges here, we only do it
         // if port is sufficently high or unset. uncovered: privileged port and sufficent privileges
-        if((eee->conf.local_port == 0) || (eee->conf.local_port > 1024)) {
+        // (not needed for tcp as supernode_connect() always opens a fresh connection)
+        if((!eee->conf.connect_tcp) && ((eee->conf.local_port == 0) || (eee->conf.local_port > 1024))) {
             // do not explicitly disconnect every time as the condition described is rare, so ...
             // ... check that there are no external peers (indicating a working socket) ...
             HASH_ITER(hh, eee->known_peers, peer, tmp_peer)
@@ -1711,7 +1732,8 @@ static int handle_PACKET (n2n_edge_t * eee,
                 /* Check if it is a routed packet */
 
                 if((ntohs(eh->type) == 0x0800) && (eth_size >= ETH_FRAMESIZE + IP4_MIN_SIZE)) {
-                    uint32_t *dst = (uint32_t*)&eth_payload[ETH_FRAMESIZE + IP4_DSTOFFSET];
+                    uint32_t dst_val, *dst = &dst_val;
+                    memcpy(&dst_val, &eth_payload[ETH_FRAMESIZE + IP4_DSTOFFSET], sizeof(dst_val)); /* may be unaligned */
                     uint8_t *dst_mac = (uint8_t*)eth_payload;
 
                     /* Note: all elements of the_ip are in network order */
@@ -2189,7 +2211,8 @@ void edge_send_packet2net (n2n_edge_t * eee,
     if(!(eee->conf.allow_routing)) {
         if(ntohs(eh.type) == 0x0800) {
             /* This is an IP packet from the local source address - not forwarded. */
-            uint32_t *src = (uint32_t*)&tap_pkt[ETH_FRAMESIZE + IP4_SRCOFFSET];
+            uint32_t src_val, *src = &src_val;
+            memcpy(&src_val, &tap_pkt[ETH_FRAMESIZE + IP4_SRCOFFSET], sizeof(src_val)); /* may be unaligned */
 
             /* Note: all elements of the_ip are in network order */
             if(*src != eee->device.ip_addr) {
@@ -2400,7 +2423,7 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr_in *sender_sock, const 
 
     if(eee->conf.connect_tcp)
         // TCP expects that we know our comm partner and does not deliver the sender
-        memcpy(&sender, &(eee->curr_sn->sock), sizeof(struct sockaddr_in));
+        memcpy(&sender, &(eee->curr_sn->sock), sizeof(n2n_sock_t));
     else {
         sender.family = AF_INET; /* UDP socket was opened PF_INET v4 */
         sender.port = ntohs(sender_sock->sin_port);
@@ -2947,48 +2970,41 @@ int fetch_and_eventually_process_data (n2n_edge_t *eee, SOCKET sock,
         }
 
     } else {
-        // tcp
-        struct sockaddr_in sender_sock;
-        socklen_t i;
+        // tcp: drain the stream, but take only a limited number of packets for fairness
+        uint8_t *frame;
+        uint16_t frame_len;
+        int rc, n;
+        struct sockaddr_in dummy_sock; /* tcp: sender is the supernode, process_udp knows */
 
-        i = sizeof(sender_sock);
-        bread = recvfrom(sock,
-                         pktbuf + *position, *expected - *position, 0 /*flags*/,
-                        (struct sockaddr *)&sender_sock, (socklen_t *)&i);
-        if((bread <= 0) && (errno)) {
-            traceEvent(TRACE_ERROR, "recvfrom() failed %d errno %d (%s)", bread, errno, strerror(errno));
-#ifdef WIN32
-            traceEvent(TRACE_ERROR, "WSAGetLastError(): %u", WSAGetLastError());
-#endif
-            supernode_disconnect(eee);
-            eee->sn_wait = 1;
-            traceEvent(TRACE_DEBUG, "disconnected supernode due to connection error");
-            goto tcp_done;
-        }
-        *position = *position + bread;
+        memset(&dummy_sock, 0, sizeof(dummy_sock));
+        for(n = 0; n < N2N_TCP_MAX_FRAMES_PER_READ; n++) {
+            EDGE_TCP_LOCK(eee);
+            rc = (eee->sock >= 0) ? n2n_tcp_stream_recv(sock, &eee->tcp, &frame, &frame_len) : -1;
+            EDGE_TCP_UNLOCK(eee);
 
-        if(*position == *expected) {
-            if(*position == sizeof(uint16_t)) {
-                // the prepended length has been read, preparing for the packet
-                *expected = *expected + be16toh(*(uint16_t*)(pktbuf));
-                if(*expected > N2N_PKT_BUF_SIZE) {
-                    supernode_disconnect(eee);
-                    eee->sn_wait = 1;
-                    traceEvent(TRACE_DEBUG, "disconnected supernode due to too many bytes expected");
-                    goto tcp_done;
-                }
-            } else {
-                // full packet read, handle it
-                process_udp(eee, (struct sockaddr_in*)&sender_sock, sock,
-                                 pktbuf + sizeof(uint16_t), *position - sizeof(uint16_t), now);
-                // reset, await new prepended length
-                *expected = sizeof(uint16_t);
-                *position = 0;
+            if(rc == 0)
+                break; /* would block, wait for more */
+
+            if(rc < 0) {
+                int err = n2n_sock_last_error();
+                if(err)
+                    traceEvent(TRACE_WARNING, "tcp connection to supernode [%s] lost (%d) %s",
+                                              supernode_ip(eee), err, n2n_sock_strerror(err));
+                else
+                    traceEvent(TRACE_WARNING, "tcp connection closed by supernode [%s]", supernode_ip(eee));
+                eee->tcp_failed = 1; /* main loop disconnects and reconnects */
+                break;
             }
+
+            // complete packet, copy as process_udp might work on it in place and the
+            // tap thread (Windows) must not see the stream buffer half-way processed
+            memcpy(pktbuf, frame, frame_len);
+            process_udp(eee, &dummy_sock, sock, pktbuf, frame_len, now);
+
+            if((eee->sock < 0) || eee->tcp_failed)
+                break;
         }
     }
- tcp_done:
-         ;
 
     return 0;
 }
@@ -3009,6 +3025,65 @@ void print_edge_stats (const n2n_edge_t *eee) {
 
 
 /* ************************************** */
+
+
+/* tcp: called by the main loop before waiting, handles errors flagged by the send/receive
+ * paths (possibly from the tap reading thread) and connect() timeouts */
+static void edge_tcp_check (n2n_edge_t *eee, time_t now) {
+
+    if(eee->sock < 0)
+        return;
+
+    if(eee->tcp_failed) {
+        traceEvent(TRACE_INFO, "closing failed tcp connection to supernode [%s]", supernode_ip(eee));
+    } else if((!eee->tcp_connected) && ((now - eee->tcp_connect_start) > N2N_TCP_CONNECT_TIMEOUT)) {
+        traceEvent(TRACE_WARNING, "tcp connection to supernode [%s] timed out", supernode_ip(eee));
+    } else
+        return;
+
+    EDGE_TCP_LOCK(eee);
+    supernode_disconnect(eee);
+    EDGE_TCP_UNLOCK(eee);
+
+    // make update_supernode_reg() reconnect soon; count it as failed attempt so another
+    // supernode (if any) gets tried next time
+    eee->sn_wait = 1;
+    eee->sup_attempts = 0;
+    eee->last_register_req = 0;
+}
+
+
+/* tcp: socket became writeable: connect() completed (successfully or not) or room
+ * for the rest of a partially sent packet */
+static void edge_tcp_writeable (n2n_edge_t *eee, time_t now) {
+
+    int err = 0, rc;
+    socklen_t err_len = sizeof(err);
+
+    if(!eee->tcp_connected) {
+        if((getsockopt(eee->sock, SOL_SOCKET, SO_ERROR, (char *)&err, &err_len) < 0) || err) {
+            traceEvent(TRACE_WARNING, "tcp connect to supernode [%s] failed (%d) %s",
+                                      supernode_ip(eee), err, n2n_sock_strerror(err));
+            eee->tcp_failed = 1;
+            return;
+        }
+        eee->tcp_connected = 1;
+        traceEvent(TRACE_NORMAL, "tcp connection to supernode [%s] established", supernode_ip(eee));
+        // the REGISTER_SUPER sent so far got dropped, send it now
+        send_register_super(eee);
+        eee->last_register_req = now;
+        return;
+    }
+
+    EDGE_TCP_LOCK(eee);
+    rc = n2n_tcp_stream_flush(eee->sock, &eee->tcp);
+    EDGE_TCP_UNLOCK(eee);
+    if(rc < 0) {
+        err = n2n_sock_last_error();
+        traceEvent(TRACE_WARNING, "tcp send to supernode failed (%d) %s", err, n2n_sock_strerror(err));
+        eee->tcp_failed = 1;
+    }
+}
 
 
 int run_edge_loop (n2n_edge_t *eee) {
@@ -3041,25 +3116,36 @@ int run_edge_loop (n2n_edge_t *eee) {
 
     while(*eee->keep_running) {
 
-        int rc, max_sock = 0;
-        fd_set socket_mask;
+        int rc, max_sock = 0, use_write_mask;
+        fd_set socket_mask, write_mask;
         struct timeval wait_time;
         time_t now;
 
         FD_ZERO(&socket_mask);
+        FD_ZERO(&write_mask);
+        use_write_mask = 0;
+
+        // tcp: handle connection failures, connect() timeouts
+        if(eee->conf.connect_tcp)
+            edge_tcp_check(eee, time(NULL));
 
         FD_SET(eee->udp_mgmt_sock, &socket_mask);
         max_sock = eee->udp_mgmt_sock;
 
         if(eee->sock >= 0) {
             FD_SET(eee->sock, &socket_mask);
-            max_sock = max(eee->sock, eee->udp_mgmt_sock);
+            max_sock = max(max_sock, eee->sock);
+            // tcp: wait for connect() to complete or for room to finish a partially sent packet
+            if(eee->conf.connect_tcp && ((!eee->tcp_connected) || eee->tcp.tx_len)) {
+                FD_SET(eee->sock, &write_mask);
+                use_write_mask = 1;
+            }
         }
 #ifndef SKIP_MULTICAST_PEERS_DISCOVERY
         if((eee->conf.allow_p2p)
         && (eee->conf.preferred_sock.family == (uint8_t)AF_INVALID)) {
             FD_SET(eee->udp_multicast_sock, &socket_mask);
-            max_sock = max(eee->sock, eee->udp_multicast_sock);
+            max_sock = max(max_sock, eee->udp_multicast_sock);
         }
 #endif
 
@@ -3069,8 +3155,10 @@ int run_edge_loop (n2n_edge_t *eee) {
 #endif
 
         wait_time.tv_sec = (eee->sn_wait) ? (SOCKET_TIMEOUT_INTERVAL_SECS / 10 + 1) : (SOCKET_TIMEOUT_INTERVAL_SECS);
+        if(eee->conf.connect_tcp && (eee->sock >= 0) && (!eee->tcp_connected))
+            wait_time.tv_sec = 1; /* to notice connect() timeouts in time */
         wait_time.tv_usec = 0;
-        rc = select(max_sock + 1, &socket_mask, NULL, NULL, &wait_time);
+        rc = select(max_sock + 1, &socket_mask, use_write_mask ? &write_mask : NULL, NULL, &wait_time);
         now = time(NULL);
 
         // make sure ciphers are updated before the packet is treated
@@ -3083,24 +3171,17 @@ int run_edge_loop (n2n_edge_t *eee) {
         if(rc > 0) {
             // any or all of the FDs could have input; check them all
 
+            // tcp: connect() completion and pending output
+            if((eee->sock >= 0) && use_write_mask && FD_ISSET(eee->sock, &write_mask))
+                edge_tcp_writeable(eee, now);
+
             // external
-            if(FD_ISSET(eee->sock, &socket_mask)) {
+            if((eee->sock >= 0) && FD_ISSET(eee->sock, &socket_mask)) {
                 if(0 != fetch_and_eventually_process_data(eee, eee->sock,
                                                           pktbuf, &expected, &position,
                                                           now)) {
                     *eee->keep_running = 0;
                     break;
-                }
-                if(eee->conf.connect_tcp) {
-                    if((expected >= N2N_PKT_BUF_SIZE) || (position >= N2N_PKT_BUF_SIZE)) {
-                        // something went wrong, possibly even before
-                        // e.g. connection failure/closure in the middle of transmission (between len & data)
-                        supernode_disconnect(eee);
-                        eee->sn_wait = 1;
-
-                        expected = sizeof(uint16_t);
-                        position = 0;
-                    }
                 }
             }
 
@@ -3213,6 +3294,10 @@ void edge_term (n2n_edge_t * eee) {
     destroy_network_traffic_filter(eee->network_traffic_filter);
 
     closeTraceFile();
+
+#ifdef WIN32
+    DeleteCriticalSection(&eee->tcp_lock);
+#endif
 
     free(eee);
 }
@@ -3487,7 +3572,7 @@ static int routectl (int cmd, int flags, n2n_route_t *route, int if_idx) {
         }
     }
 
-    traceEvent(TRACE_DEBUG, route_cmd_to_str(cmd, route, route_buf, sizeof(route_buf)));
+    traceEvent(TRACE_DEBUG, "%s", route_cmd_to_str(cmd, route, route_buf, sizeof(route_buf)));
     rv = 0;
 
 out:

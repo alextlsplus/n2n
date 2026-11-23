@@ -26,7 +26,7 @@ rpmbuild -bb ./n2n.spec
 - Automatic IP address assignment allows edges to draw IP addresses from the supernode (just skip `-a`)
 - Allowed community names can be restricted by regular expressions (`community.list` file)
 - Network filter for rules (`-R`) allowing and denying specific traffic to tunnel
-- Experimental TCP support (`-S2`) lets edges connect to the supernodes via TCP in case firewalls block UDP (not available on Windows yet)
+- TCP support (`-S2`) lets edges connect to the supernodes via TCP in case firewalls block UDP (also on Windows), see `doc/TcpMode.md`
 - All four supported ciphers offer integrated versions rendering OpenSSL dependency non-mandatory (optionally still available)
 - MAC and IP address spoofing prevention
 - Network interface metric can be set by command-line option `-x` (Windows only)
