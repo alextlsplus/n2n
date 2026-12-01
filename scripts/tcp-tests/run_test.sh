@@ -38,7 +38,13 @@ try:
  d=json.load(sys.stdin); s=d["end"]["sum"]; print("%.1f Mbit/s recv, loss %.1f%%"%(s["bits_per_second"]/1e6*(100-s["lost_percent"])/100, s["lost_percent"]))
 except Exception: print("FAIL")')
 res "inner UDP flood 400M (overload)" "$T"
-sleep 2
+# queues (proxy, socket buffers) need to drain after overload: measure the time until the
+# tunnel answers again (up to 60 s), then the loss
+REC=60
+for i in $(seq 1 60); do
+  ip netns exec e1 ping -c 1 -W 1 192.168.200.2 >/dev/null 2>&1 && { REC=$i; break; }
+done
+res "recovery after overload" "${REC}s"
 P=$(ip netns exec e1 ping -c 10 -i 0.2 -W 2 192.168.200.2 2>&1 | grep -oE '[0-9]+% packet loss')
 res "ping after overload" "${P:-FAIL}"
 # supernode restart

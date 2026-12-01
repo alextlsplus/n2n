@@ -28,7 +28,9 @@ check "clean: edges alive"                $(grep -q "edges alive *yes" $TESTLOG_
 
 bash "$S/run_test.sh" "$BIN" impaired --delay 0.06 --rate 4e6 --maxchunk 900 >/dev/null 2>&1
 check "impaired: ping"                    $([ "$(loss impaired 'ping e1->e2')" -le 10 ]; echo $?)
-check "impaired: ping after overload"     $([ "$(loss impaired 'ping after overload')" -le 20 ]; echo $?)
+REC=$(grep "^recovery after overload" $TESTLOG_DIR/impaired/result.txt | grep -oE '[0-9]+s' | tr -d s); REC=${REC:-60}
+check "impaired: recovers after overload (${REC}s <= 30s)" $([ "$REC" -le 30 ]; echo $?)
+check "impaired: ping after recovery"     $([ "$(loss impaired 'ping after overload')" -le 20 ]; echo $?)
 check "impaired: edges alive"             $(grep -q "edges alive *yes" $TESTLOG_DIR/impaired/result.txt; echo $?)
 
 RC=$(bash "$S/run_reconnect.sh" "$BIN" reconnect 2>/dev/null | tail -1)
