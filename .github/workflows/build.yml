@@ -19,7 +19,7 @@ jobs:
     name: Linux x86_64 build + unit tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
@@ -44,13 +44,13 @@ jobs:
           cp packages/etc/n2n/edge.conf.sample packages/etc/n2n/supernode.conf.sample dist/n2n/ 2>/dev/null || true
           tar -C dist -czf n2n-linux-x86_64.tar.gz n2n
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: n2n-linux-x86_64
           path: n2n-linux-x86_64.tar.gz
 
       # binaries for the functional test job
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-test-binaries
           path: |
@@ -63,9 +63,9 @@ jobs:
     needs: linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: linux-test-binaries
           path: bin
@@ -81,7 +81,7 @@ jobs:
 
       - name: Upload test logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tcp-test-logs
           path: ${{ runner.temp }}/testlogs
@@ -90,7 +90,7 @@ jobs:
     name: Windows x64 build (MinGW cross-compile)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install MinGW toolchain
         run: |
@@ -124,7 +124,7 @@ jobs:
           cp doc/TcpMode.md README.md LICENSE dist/n2n/
           cd dist && zip -r ../n2n-windows-x64.zip n2n
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: n2n-windows-x64
           path: n2n-windows-x64.zip
@@ -137,12 +137,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: n2n-*
           merge-multiple: true
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             n2n-linux-x86_64.tar.gz
