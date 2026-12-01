@@ -1,0 +1,150 @@
+---
+# Build and test n2n (tcp-improve) for Linux and Windows.
+# - every push / pull request: build, unit tests, TCP mode functional tests
+# - tag "v*" pushed: additionally publish a GitHub release with the binaries
+name: Build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux x86_64 build + unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake
+
+      - name: Build
+        run: |
+          ./autogen.sh
+          ./configure
+          make -j"$(nproc)"
+
+      - name: Unit tests
+        run: make test
+
+      - name: Package
+        run: |
+          mkdir -p dist/n2n
+          cp edge supernode tools/n2n-keygen dist/n2n/
+          strip dist/n2n/edge dist/n2n/supernode dist/n2n/n2n-keygen
+          cp doc/TcpMode.md README.md LICENSE dist/n2n/
+          cp packages/etc/n2n/edge.conf.sample packages/etc/n2n/supernode.conf.sample dist/n2n/ 2>/dev/null || true
+          tar -C dist -czf n2n-linux-x86_64.tar.gz n2n
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n2n-linux-x86_64
+          path: n2n-linux-x86_64.tar.gz
+
+      # binaries for the functional test job
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-binaries
+          path: |
+            edge
+            supernode
+          retention-days: 1
+
+  tcp-tests:
+    name: TCP mode functional tests
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-binaries
+          path: bin
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iperf3 iproute2 iptables iputils-ping python3
+          chmod +x bin/edge bin/supernode
+
+      - name: Run functional tests (UDP blocked, impaired link, forced reconnects, abuse)
+        run: sudo TESTLOG_DIR="$RUNNER_TEMP/testlogs" bash scripts/tcp-tests/ci.sh bin
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tcp-test-logs
+          path: ${{ runner.temp }}/testlogs
+
+  windows:
+    name: Windows x64 build (MinGW cross-compile)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 cmake zip
+
+      - name: Build
+        run: |
+          mkdir build-win && cd build-win
+          cmake .. \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+            -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
+            -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
+            -DN2N_OPTION_USE_OPENSSL=OFF \
+            -DN2N_OPTION_USE_PTHREAD=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+          make -j"$(nproc)" edge supernode n2n-keygen
+
+      - name: Check binaries (TCP support compiled in, only system DLLs needed)
+        run: |
+          cd build-win
+          strings edge.exe | grep -q -- "-S2 = via TCP"
+          x86_64-w64-mingw32-objdump -p edge.exe supernode.exe | grep "DLL Name" | sort -u
+
+      - name: Package
+        run: |
+          mkdir -p dist/n2n
+          cp build-win/edge.exe build-win/supernode.exe build-win/n2n-keygen.exe dist/n2n/
+          x86_64-w64-mingw32-strip dist/n2n/*.exe
+          cp doc/TcpMode.md README.md LICENSE dist/n2n/
+          cd dist && zip -r ../n2n-windows-x64.zip n2n
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n2n-windows-x64
+          path: n2n-windows-x64.zip
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, tcp-tests, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: n2n-*
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            n2n-linux-x86_64.tar.gz
+            n2n-windows-x64.zip
+          generate_release_notes: true
