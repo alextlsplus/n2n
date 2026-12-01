@@ -1,4 +1,63 @@
-[![Build Status](https://travis-ci.org/ntop/n2n.png?branch=dev)](https://travis-ci.org/ntop/n2n)
+[![Build](https://github.com/alextlsplus/n2n/actions/workflows/build.yml/badge.svg?branch=tcp-improve)](https://github.com/alextlsplus/n2n/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/alextlsplus/n2n)](https://github.com/alextlsplus/n2n/releases/latest)
+
+
+## 关于本 fork（tcp-improve 分支）
+
+本仓库 fork 自 [ntop/n2n](https://github.com/ntop/n2n)，基于 **3.0 稳定版**，主要改进 TCP 模式（`-S2`），供个人使用，不向上游提交。
+
+**下载：** 编译好的程序在 [Releases](https://github.com/alextlsplus/n2n/releases/latest) 页面：
+
+| 文件 | 内容 |
+| --- | --- |
+| `n2n-linux-x86_64.tar.gz` | `edge`、`supernode`、`n2n-keygen`，Ubuntu 24.04 编译，可在 Ubuntu 26.04 上运行 |
+| `n2n-windows-x64.zip` | `edge.exe`、`supernode.exe`、`n2n-keygen.exe`，只依赖系统 DLL；edge 需要先安装 [tap-windows6](https://github.com/OpenVPN/tap-windows6) 驱动 |
+
+**相对 3.0 的改进：**
+
+- **TCP 模式重写为非阻塞分帧**：每帧只发一次 `send()`；发送了一半的帧会先补发完整；发送缓冲区满时整帧丢弃（等同于 UDP 丢包），不再断开连接。
+- **修复 edge 断线即崩溃的问题**（`FD_ISSET(-1)` 导致 abort）；断线后 1 秒内自动重连并重新注册。
+- **Windows 支持 TCP 模式**。原版在 Windows 上禁用了 TCP，现已改为使用 `WSAGetLastError()` 判断错误，并加锁防止 TAP 线程和主线程的帧交错。
+- **supernode 稳定性和安全性**：
+    - 慢速 edge 不再拖慢整个 supernode；
+    - 修复发送失败后的释放后使用（use-after-free）；
+    - 空连接和异常帧会被自动清理；
+    - 连接数达到上限时不再导致 CPU 空转。
+- **其他修复**：
+    - `-n` 参数格式错误时可能崩溃；
+    - 多处日志格式串错误、socket 泄漏；
+    - 未定义行为的移位运算；
+    - 在 MIPS/ARM 路由器上可能出错的非对齐内存访问。
+
+**协议兼容性**：线路协议和分帧格式与上游 3.0 相同，但与原版混合使用没有测试过。建议 supernode 和所有 edge 都用本 fork 的版本。
+
+**TCP 模式用法**（运营商封锁 UDP 时使用）：
+
+```sh
+# supernode：同一端口同时监听 UDP 和 TCP
+supernode -p 443 -f
+
+# edge：通过 TCP 连接 supernode
+edge -c mynetwork -k mysecretpass -a 192.168.100.1 -l <supernode地址>:443 -S2 -f
+```
+
+TCP 模式下所有流量都经过 supernode 中转，没有 P2P 直连。它只解决"UDP 被封"的问题，不做流量伪装，可能被 DPI 识别。详见 [doc/TcpMode.md](doc/TcpMode.md)。
+
+**自动编译和测试**（[.github/workflows/build.yml](.github/workflows/build.yml)）：每次推送都会执行以下检查：
+
+- Linux 编译 + `make test`；
+- Windows 交叉编译；
+- TCP 功能测试（[scripts/tcp-tests](scripts/tcp-tests)），在网络命名空间里封掉 UDP，测试以下场景：
+    - 正常网络；
+    - 4 Mbit/s、60 ms、乱序切包的劣质链路；
+    - 每 15 秒强制断线；
+    - 畸形帧和 200 个空连接攻击。
+
+推送 `v*` 标签时会自动发布 Release。本地运行测试：`sudo scripts/tcp-tests/ci.sh <包含 edge 和 supernode 的目录>`。
+
+---
+
+以下为上游原始 README。
 
 
 # n2n
@@ -68,6 +127,16 @@ Some parts of the code significantly benefit from compiler optimizations and pla
 
 For Windows, MacOS and general building options, please check out [Building documentation](doc/Building.md) for compilation and running.
 
+Windows binaries can also be cross-compiled on Linux with MinGW, as the CI of this fork does:
+
+```sh
+mkdir build-win && cd build-win
+cmake .. -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+         -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
+         -DN2N_OPTION_USE_OPENSSL=OFF -DN2N_OPTION_USE_PTHREAD=OFF -DCMAKE_BUILD_TYPE=Release
+make edge supernode n2n-keygen
+```
+
 **IMPORTANT** It is generally recommended to use the [latest stable release](https://github.com/ntop/n2n/releases). Please note that the current _dev_ branch usually is not guaranteed to be backward compatible neither with the latest stable release nor with previous _dev_ states. On the other hand, if you dare to try bleeding edge features, you are encouraged to compile from _dev_ – just keep track of sometimes rapidly occuring changes. Feedback in the _Issues_ section is appreciated.
 
 
@@ -84,6 +153,11 @@ A benchmark of the encryption methods is available when compiled from source wit
 
 The header which contains some metadata like the virtual MAC address of the edge nodes, their IP address, their real 
 hostname and the community name optionally can be encrypted applying `-H` on the edges.
+
+By default, anyone can register with a supernode. Restrict it with a `community.list` and the user / password scheme
+(`-I`, `-J`, `-P` on the edges, a custom `-F` federation name on the supernodes), see [Authentication](doc/Authentication.md).
+Since a supernode parses packets from the internet before any authentication, run it on a host outside internal
+networks (a VPS or a DMZ) rather than inside a LAN.
 
 
 ## Advanced Configuration

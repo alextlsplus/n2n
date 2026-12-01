@@ -137,6 +137,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           pattern: n2n-*
@@ -144,6 +146,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
+          body_path: .github/release-notes.md
           files: |
             n2n-linux-x86_64.tar.gz
             n2n-windows-x64.zip
