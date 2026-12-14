@@ -177,9 +177,13 @@ static int pf_natpmp_wait (natpmp_t *np, natpmpresp_t *resp) {
             timeout.tv_usec = (left_ms % 1000) * 1000;
         }
 
+#ifndef WIN32
+        if((np->s < 0) || (np->s >= FD_SETSIZE))
+            return -1;
+#endif
         FD_ZERO(&fds);
         FD_SET(np->s, &fds);
-        select(FD_SETSIZE, &fds, NULL, NULL, &timeout);
+        select(np->s + 1, &fds, NULL, NULL, &timeout);
 
         ret = readnatpmpresponseorretry(np, resp);
     } while(ret == NATPMP_TRYAGAIN);
@@ -193,6 +197,8 @@ static int pf_natpmp_request (n2n_port_fwd_t *pf, uint16_t port, uint32_t lifeti
     natpmp_t np;
     natpmpresp_t resp;
     struct in_addr public_addr;
+    char public_buf[N2N_NETMASK_STR_SIZE];  /* inet_ntoa() shares one buffer between threads */
+    char *public_str = "?";
     int have_public = 0;
     int ret = -1;
 
@@ -207,6 +213,7 @@ static int pf_natpmp_request (n2n_port_fwd_t *pf, uint16_t port, uint32_t lifeti
             goto out;
         public_addr = resp.pnu.publicaddress.addr;
         have_public = 1;
+        public_str = intoa(ntohl(public_addr.s_addr), public_buf, sizeof(public_buf));
     }
 
     if(sendnewportmappingrequest(&np, NATPMP_PROTOCOL_UDP, port, port, lifetime) < 0)
@@ -220,13 +227,13 @@ static int pf_natpmp_request (n2n_port_fwd_t *pf, uint16_t port, uint32_t lifeti
     if(lifetime) {
         if(!pf->mapped || (pf->method != PF_NATPMP)) {
             traceEvent(TRACE_NORMAL, "port mapping: NAT-PMP router forwards UDP %s:%u to local port %u (lifetime %us)",
-                       have_public ? inet_ntoa(public_addr) : "?",
+                       public_str,
                        (unsigned int)resp.pnu.newportmapping.mappedpublicport,
                        (unsigned int)port,
                        (unsigned int)resp.pnu.newportmapping.lifetime);
             if(have_public && pf_is_private_v4(public_addr.s_addr))
                 traceEvent(TRACE_WARNING, "port mapping: the router's own WAN address %s is private (carrier-grade or double NAT); "
-                           "the mapping cannot be reached from the internet", inet_ntoa(public_addr));
+                           "the mapping cannot be reached from the internet", public_str);
         } else {
             traceEvent(TRACE_DEBUG, "port mapping: NAT-PMP mapping of UDP port %u renewed", (unsigned int)port);
         }

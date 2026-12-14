@@ -1104,7 +1104,9 @@ static int update_edge (n2n_sn_t *sss,
     } else {
         /* Known */
         if(auth_edge(&(scan->auth), &(reg->auth), answer_auth, comm) == 0) {
-            if(!sock_equal(sender_sock, &(scan->sock))) {
+            // the descriptor counts too: an edge can come back from the same address and port over a
+            // new tcp connection (or switch between udp and tcp); packets for it must go there
+            if((!sock_equal(sender_sock, &(scan->sock))) || (scan->socket_fd != socket_fd)) {
                 memcpy(&(scan->sock), sender_sock, sizeof(n2n_sock_t));
                 scan->socket_fd = socket_fd;
                 scan->last_cookie = reg->cookie;

@@ -32,6 +32,14 @@ and the supernode are the same, so it works with any 3.0 supernode.
   sorted by a 64-bit selection value, and the comparison returned the difference
   truncated to an `int`, so the supernode just marked "bad" could sort first.
   With two supernodes this kept an edge on a stopped supernode indefinitely.
+- **Bug fix: going round all supernodes.** All failed supernodes used to get the
+  same "bad" value, so once every one had failed (the edge's own network was
+  down for a while), the edge kept retrying the one that failed last. Each
+  failure now ranks worse than the earlier ones, so the edge tries the one that
+  failed longest ago next. The 30 s load comparison also no longer reorders the
+  list or resets these marks while the edge is still trying to register. When
+  only one of three unreachable supernodes comes back, the edge finds it in 1 to
+  2 s instead of about 20 s.
 
 Edges still move between working supernodes every now and then, when the
 periodic load comparison (every 30 s) prefers another one; that is unchanged.

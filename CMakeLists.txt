@@ -110,6 +110,8 @@ INCLUDE_DIRECTORIES(.)
 INCLUDE_DIRECTORIES(include)
 if(DEFINED WIN32)
   INCLUDE_DIRECTORIES(win32)
+  # winsock's select() takes 64 sockets by default: the supernode would refuse tcp edges early
+  add_definitions(-DFD_SETSIZE=1024)
 #  Customize include.
 #  INCLUDE_DIRECTORIES("D:/Program Files/MinGW/opt/include/" "D:/Program Files/MinGW/x86_64-w64-mingw32/include/")
 #  Customize library.

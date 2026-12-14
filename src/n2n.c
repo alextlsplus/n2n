@@ -361,6 +361,8 @@ void traceEvent (int eventTraceLevel, char* file, int line, char * format, ...) 
         char theDate[N2N_TRACE_DATESIZE];
         char *extra_msg = "";
         time_t theTime = time(NULL);
+        struct tm theTm;
+        size_t len;
         int i;
 
         /* We have two paths - one if we're logging, one if we aren't
@@ -370,7 +372,13 @@ void traceEvent (int eventTraceLevel, char* file, int line, char * format, ...) 
          */
 
         memset(buf, 0, sizeof(buf));
-        strftime(theDate, N2N_TRACE_DATESIZE, "%d/%b/%Y %H:%M:%S", localtime(&theTime));
+        // localtime() shares one buffer between threads (resolver, port mapping)
+#ifdef WIN32
+        localtime_s(&theTm, &theTime);
+#else
+        localtime_r(&theTime, &theTm);
+#endif
+        strftime(theDate, N2N_TRACE_DATESIZE, "%d/%b/%Y %H:%M:%S", &theTm);
 
         va_start(va_ap, format);
         vsnprintf(buf, sizeof(buf) - 1, format, va_ap);
@@ -382,9 +390,9 @@ void traceEvent (int eventTraceLevel, char* file, int line, char * format, ...) 
             extra_msg = "WARNING: ";
         }
 
-        while(buf[strlen(buf) - 1] == '\n') {
-            buf[strlen(buf) - 1] = '\0';
-        }
+        len = strlen(buf);
+        while((len > 0) && (buf[len - 1] == '\n'))
+            buf[--len] = '\0';
 
 #ifndef WIN32
         if(useSyslog) {
@@ -519,11 +527,18 @@ int supernode2sock (n2n_sock_t *sn, const n2n_sn_name_t addrIn) {
     sn->family = AF_INVALID;
 
     memcpy(addr, addrIn, N2N_EDGE_SN_HOST_SIZE);
-    supernode_host = strtok(addr, ":");
+    addr[N2N_EDGE_SN_HOST_SIZE - 1] = '\0';
+    // no strtok(): the resolver thread calls this while the main thread may use strtok() too
+    supernode_host = (addr[0] && (addr[0] != ':')) ? addr : NULL;
 
     if(supernode_host) {
-        supernode_port = strtok(NULL, ":");
+        supernode_port = strchr(addr, ':');
         if(supernode_port) {
+            *supernode_port++ = '\0';
+            if(strchr(supernode_port, ':'))
+                *strchr(supernode_port, ':') = '\0';
+        }
+        if(supernode_port && *supernode_port) {
             sn->port = atoi(supernode_port);
             nameerr = getaddrinfo(supernode_host, NULL, &aihints, &ainfo);
             if(0 == nameerr) {
@@ -641,14 +656,15 @@ int resolve_create_thread (n2n_resolve_parameter_t **param, struct peer_info *sn
         return -1;
     }
 
+    // the thread uses the lock right away: initialize it first
+    pthread_mutex_init(&((*param)->access), NULL);
+
     // create thread
     ret = pthread_create(&((*param)->id), NULL, resolve_thread, (void *)*param);
     if(ret) {
         traceEvent(TRACE_WARNING, "resolve_create_thread failed to create resolver thread with error number %d", ret);
         return -1;
     }
-
-    pthread_mutex_init(&((*param)->access), NULL);
 
     return 0;
 #endif
@@ -887,13 +903,15 @@ size_t purge_peer_list (struct peer_info **peer_list,
         if((scan->purgeable == SN_PURGEABLE) && (scan->last_seen < purge_before)) {
             if((scan->socket_fd >=0) && (scan->socket_fd != socket_not_to_close)) {
                 if(tcp_connections) {
+                    // only close a connection that is still open: once closed, its descriptor number
+                    // may already belong to another edge's new connection. The connection itself is
+                    // freed by the supernode's tcp housekeeping (it may still be in use this round)
                     HASH_FIND_INT(*tcp_connections, &scan->socket_fd, conn);
-                    if(conn) {
-                        HASH_DEL(*tcp_connections, conn);
-                        free(conn);
+                    if(conn && !conn->inactive) {
+                        shutdown(scan->socket_fd, SHUT_RDWR);
+                        closesocket(scan->socket_fd);
+                        conn->inactive = 1;
                     }
-                    shutdown(scan->socket_fd, SHUT_RDWR);
-                    closesocket(scan->socket_fd);
                 }
             }
             HASH_DEL(*peer_list, scan);

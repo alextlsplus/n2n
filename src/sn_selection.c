@@ -47,7 +47,12 @@ int sn_selection_criterion_default (SN_SELECTION_CRITERION_DATA_TYPE *selection_
 /* Set selection_criterion field to 'bad' value (worse than default) according to selected strategy. */
 int sn_selection_criterion_bad (SN_SELECTION_CRITERION_DATA_TYPE *selection_criterion) {
 
-    *selection_criterion = (SN_SELECTION_CRITERION_DATA_TYPE)(UINT64_MAX >> 1);
+    // each failure ranks worse than the ones before: when all supernodes failed, the one that
+    // failed longest ago comes first, so retrying goes round all of them instead of sticking to
+    // the one that just failed (equal values keep their order in the stable sort)
+    static SN_SELECTION_CRITERION_DATA_TYPE failures = 0;
+
+    *selection_criterion = (SN_SELECTION_CRITERION_DATA_TYPE)(UINT64_MAX >> 1) + (++failures);
 
     return 0; /* OK */
 }

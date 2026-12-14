@@ -18,6 +18,10 @@
 #                 moves from the first to the second. The third supernode kept
 #                 forwarding to B's first supernode (the association update
 #                 never ran), so A could not reach B for about three minutes.
+#   rotation      all three supernodes unreachable, then only the second one
+#                 comes back: once all were marked bad, the edge kept retrying
+#                 the one that failed last, and the 30 s sweep reset the marks
+#                 in the middle of a switch.
 
 set -u
 
@@ -29,6 +33,8 @@ LOG=${TESTLOG_DIR:-/tmp/regression-test-logs}
 mkdir -p "$LOG"
 
 MAX_FED_PAUSE=20     # seconds, A -> B after B moved (B itself needs ~5-10 s)
+ROT_DOWN=20          # seconds all supernodes are unreachable (all get marked bad)
+MAX_ROT_SECS=12      # seconds to find the one supernode that came back
 FAILS=0
 PIDS=""
 
@@ -239,14 +245,53 @@ test_federation () {
 }
 
 # ---------------------------------------------------------------------------
+test_rotation () {
+  local p q o i t0 t1 secs
+  say "all supernodes unreachable, then only 7702 back: the edge finds it"
+  for p in 7701 7702 7703; do
+    o=""
+    for q in 7701 7702 7703; do [ "$q" != "$p" ] && o="$o -l 10.98.0.1:$q"; done
+    # shellcheck disable=SC2086
+    bg "sn-rot-$p" fo-sn "$BIN/supernode" -p "$p" -t $((p - 2000)) $o -f
+  done
+  sleep 2
+  bg edge-a-rot fo-a "$BIN/edge" -c regnet -k regsecret -a 10.97.0.1 \
+     -l 10.98.0.1:7701 -l 10.98.0.1:7702 -l 10.98.0.1:7703 -S1 -f
+  for i in $(seq 1 20); do
+    [ "$(ip netns exec fo-a python3 "$CURSN")" != none ] && break
+    sleep 1
+  done
+  echo "     registered on $(ip netns exec fo-a python3 "$CURSN"), now blocking all supernodes for ${ROT_DOWN} s"
+  ip netns exec fo-a nft add rule inet fotest output ip daddr 10.98.0.1 udp dport '{ 7701, 7702, 7703 }' drop
+  ip netns exec fo-a nft add rule inet fotest input  ip saddr 10.98.0.1 udp sport '{ 7701, 7702, 7703 }' drop
+  sleep "$ROT_DOWN"
+  only_sn fo-a 7702
+  t0=$(date +%s.%N)
+  for i in $(seq 1 120); do
+    [ "$(ip netns exec fo-a python3 "$CURSN")" = 7702 ] && break
+    sleep 0.5
+  done
+  t1=$(date +%s.%N)
+  secs=$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.1f", b - a }')
+  echo "     on $(ip netns exec fo-a python3 "$CURSN") after $secs s"
+  if [ "$(ip netns exec fo-a python3 "$CURSN")" = 7702 ] && \
+     awk -v s="$secs" -v m="$MAX_ROT_SECS" 'BEGIN { exit !(s <= m) }'; then
+    pass "rotation: registered with 7702 within ${MAX_ROT_SECS} s"
+  else
+    fail "rotation: not on 7702 within ${MAX_ROT_SECS} s ($secs s)"
+  fi
+  stop_all
+}
+
+# ---------------------------------------------------------------------------
 
 "$NET" down
 "$NET" up || exit 1
 
-test_tcp_auto_ip
-test_tcp_refused
-test_daemon
-test_federation
+# TESTS="federation rotation" run.sh ... runs only those
+for t in ${TESTS:-tcp_auto_ip tcp_refused daemon federation rotation}; do
+  "test_$t"
+done
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "ALL PASSED"; else echo "$FAILS FAILED, logs in $LOG"; fi
