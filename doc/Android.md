@@ -60,8 +60,11 @@ adb shell su -c "sh /data/local/n2n/n2n-android.sh stop"
 - **端口映射**：连 Wi-Fi 时，UPnP 应该能用；NAT-PMP 要从 `/proc/net/route`
   找网关，而 Android 的默认路由不在那张表里，多半找不到网关。用移动网络时，运营商
   不提供端口映射，edge 照常工作，只是对端在对称 NAT 后面时只能经 supernode 中转。
-- **耗电**：edge 每 0.5 秒醒一次，supernode 2 秒没应答时会 PING 它（为了几秒内
-  切换）。长期后台运行会比电脑版更费电。
+- **耗电**：有流量时，edge 每 0.5 秒醒一次，每 2 秒 PING 一次 supernode，为了
+  在几秒内切换。30 秒没有数据流量后，PING 停掉，主循环改为每秒醒一次，30 秒内只剩
+  约 4 个包（定期注册和 supernode 负载比较；以前约 18 个）。系统自己发的广播、
+  组播（ARP 请求、mDNS 等）不算流量。代价是空闲期间 supernode 坏了，要等流量恢复
+  后约 4 到 6 秒才换走。
 - **开机自启**：脚本不负责。可以用 Magisk 的 `service.d` 脚本调用
   `n2n-android.sh start ...`。
 

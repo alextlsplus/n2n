@@ -754,6 +754,8 @@ struct n2n_edge {
     uint64_t                         sn_answer_ms;                       /**< Last answer (ACK, PONG) from curr_sn (ms) */
     uint64_t                         sn_probe_ms;                        /**< Last liveness PING to curr_sn (ms) */
     struct peer_info                 *sn_answer_peer;                    /**< The supernode sn_answer_ms refers to */
+    uint64_t                         traffic_ms;                         /**< Last unicast data frame to or from the TAP (ms) */
+    uint8_t                          idle;                               /**< No data traffic for N2N_EDGE_IDLE_MS: no liveness PINGs */
     time_t                           last_p2p;                           /**< Last time p2p traffic was received. */
     time_t                           last_sup;                           /**< Last time a packet arrived from supernode. */
     time_t                           last_sweep;                         /**< Last time a sweep was performed. */

@@ -126,6 +126,14 @@ enum sn_purge {SN_PURGEABLE = 0, SN_UNPURGEABLE = 1};
 #define N2N_EDGE_SN_PROBE_EVERY_MS  1000
 #define N2N_EDGE_SN_DEAD_MS         6000
 #define N2N_EDGE_SN_RETRY_MS        1000
+/* idle edge: no unicast data frame to or from the TAP device for N2N_EDGE_IDLE_MS. Then the
+ * PINGs above stop (they would keep a phone's radio awake every 2 s) and the main loop wakes
+ * once a second instead of twice; a dead supernode is then noticed by the regular
+ * re-registration (every REGISTER_SUPER_INTERVAL_DFL s). The first frame after the idle time
+ * PINGs right away, and a supernode that stays silent is left N2N_EDGE_SN_DEAD_MS -
+ * N2N_EDGE_SN_PROBE_MS later. Broadcast and multicast frames (ARP requests, mDNS, IPv6
+ * neighbour discovery) do not count: the operating system sends them on its own. */
+#define N2N_EDGE_IDLE_MS           30000
 /* direct path liveness (edge): while PACKETs go to a peer directly, the peer is sent a REGISTER
  * once nothing (PACKET, REGISTER_ACK) has come back directly for N2N_EDGE_P2P_PROBE_MS, then
  * every N2N_EDGE_P2P_PROBE_EVERY_MS (two at a time after the first); after N2N_EDGE_P2P_DEAD_MS
