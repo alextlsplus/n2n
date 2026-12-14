@@ -659,6 +659,7 @@ typedef struct n2n_edge_conf {
     uint8_t                  drop_multicast;         /**< Multicast ethernet addresses. */
     uint8_t                  disable_pmtu_discovery; /**< Disable the Path MTU discovery. */
     uint8_t                  allow_p2p;              /**< Allow P2P connection */
+    uint8_t                  port_forwarding;        /**< Ask the router for a UDP port mapping (NAT-PMP, UPnP) */
     uint8_t                  sn_num;                 /**< Number of supernode addresses defined. */
     uint8_t                  tos;                    /** TOS for sent packets */
     char                     *encrypt_key;
@@ -754,6 +755,7 @@ struct n2n_edge {
     struct n2n_edge_stats            stats;                              /**< Statistics */
 
     n2n_resolve_parameter_t          *resolve_parameter;                 /**< Pointer to name resolver's parameter block */
+    struct n2n_port_fwd              *port_fwd;                          /**< Router port mapping thread, NULL if not running */
     uint8_t                          resolution_request;                 /**< Flag an immediate DNS resolution request */
 
     n2n_tuntap_priv_config_t         tuntap_priv_conf;                   /**< Tuntap config */

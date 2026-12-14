@@ -92,6 +92,23 @@ if test x$pthread != x; then
   AC_DEFINE([HAVE_PTHREAD],[],[pthread is present])
 fi
 
+dnl> router port mapping for the edge (NAT-PMP, UPnP) with miniupnpc and libnatpmp
+dnl> from thirdparty/, compiled in; runs in a thread, so it needs pthread
+AC_ARG_ENABLE([port-forwarding],
+ [AS_HELP_STRING([--disable-port-forwarding],
+ [do not build router port mapping (NAT-PMP, UPnP) into the edge])],
+ [],
+ [enable_port_forwarding=yes])
+N2N_PORT_MAPPING=no
+if test "x$enable_port_forwarding" != xno; then
+  if test x$pthread != x; then
+    AC_DEFINE([N2N_HAVE_PORT_MAPPING],[1],[Router port mapping (NAT-PMP, UPnP) compiled in])
+    N2N_PORT_MAPPING=yes
+  else
+    AC_MSG_RESULT(Building n2n without port forwarding: no pthread)
+  fi
+fi
+
 
 MACHINE=`uname -m`
 SYSTEM=`uname -s`
@@ -131,6 +148,7 @@ AC_SUBST(GIT_RELEASE)
 AC_SUBST(N2N_DEFINES)
 AC_SUBST(N2N_LIBS)
 AC_SUBST(ADDITIONAL_TOOLS)
+AC_SUBST(N2N_PORT_MAPPING)
 AC_CONFIG_HEADERS(include/config.h)
 AC_CONFIG_FILES(Makefile)
 AC_CONFIG_FILES(tools/Makefile)

@@ -19,6 +19,7 @@
 #include "n2n.h"
 #include "network_traffic_filter.h"
 #include "edge_utils_win32.h"
+#include "n2n_port_mapping.h"
 
 /* heap allocation for compression as per lzo example doc */
 #define HEAP_ALLOC(var,size) lzo_align_t __LZO_MMODEL var [ ((size) + (sizeof(lzo_align_t) - 1)) / sizeof(lzo_align_t) ]
@@ -338,6 +339,14 @@ int supernode_connect (n2n_edge_t *eee) {
             }
         }
 
+        if(eee->port_fwd) {
+            // the local port can change when the socket gets re-opened on an OS-chosen port
+            struct sockaddr_in bound;
+            socklen_t bound_len = sizeof(bound);
+            if(getsockname(eee->sock, (struct sockaddr*)&bound, &bound_len) == 0)
+                n2n_port_fwd_set_port(eee->port_fwd, ntohs(bound.sin_port));
+        }
+
         if(eee->cb.sock_opened)
             eee->cb.sock_opened(eee);
     }
@@ -506,6 +515,14 @@ n2n_edge_t* edge_init (const n2n_edge_conf_t *conf, int *rv) {
 
     if(resolve_create_thread(&(eee->resolve_parameter), eee->conf.supernodes) == 0) {
         traceEvent(TRACE_NORMAL, "successfully created resolver thread");
+    }
+
+    // a router port mapping only helps peer-to-peer over UDP; the local port is passed on
+    // as soon as supernode_connect() has opened the socket
+    if(eee->conf.port_forwarding && eee->conf.allow_p2p && !eee->conf.connect_tcp) {
+        eee->port_fwd = n2n_port_fwd_start();
+        if(eee->port_fwd)
+            traceEvent(TRACE_NORMAL, "asking the router for a UDP port mapping (NAT-PMP, UPnP); disable with --no-port-forwarding");
     }
 
     eee->network_traffic_filter = create_network_traffic_filter();
@@ -3271,6 +3288,10 @@ int run_edge_loop (n2n_edge_t *eee) {
 /** Deinitialise the edge and deallocate any owned memory. */
 void edge_term (n2n_edge_t * eee) {
 
+    // removes the mapping from the router while the socket is still bound
+    n2n_port_fwd_stop(eee->port_fwd);
+    eee->port_fwd = NULL;
+
     resolve_cancel_thread(eee->resolve_parameter);
 
     if(eee->sock >= 0)
@@ -3768,6 +3789,7 @@ void edge_init_conf_defaults (n2n_edge_conf_t *conf) {
     conf->compression = N2N_COMPRESSION_ID_NONE;
     conf->drop_multicast = 1;
     conf->allow_p2p = 1;
+    conf->port_forwarding = 1;
     conf->disable_pmtu_discovery = 1;
     conf->register_interval = REGISTER_SUPER_INTERVAL_DFL;
     conf->tuntap_ip_mode = TUNTAP_IP_MODE_SN_ASSIGN;

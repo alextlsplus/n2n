@@ -44,6 +44,7 @@ OPTION(N2N_OPTION_USE_PTHREAD "USE PTHREAD Library" ON)
 OPTION(N2N_OPTION_USE_OPENSSL "USE OPENSSL Library" OFF)
 OPTION(N2N_OPTION_USE_PCAPLIB "USE PCAP Library" OFF)
 OPTION(N2N_OPTION_USE_ZSTD "USE ZSTD Library" OFF)
+OPTION(N2N_OPTION_USE_PORT_MAPPING "Build router port mapping (NAT-PMP, UPnP) into the edge" ON)
 
 
 if(N2N_OPTION_USE_PTHREAD)
@@ -144,7 +145,49 @@ add_library(n2n STATIC
         src/network_traffic_filter.c
         src/sn_selection.c
         src/auth.c
-        src/curve25519.c)
+        src/curve25519.c
+        src/n2n_port_mapping.c)
+
+# router port mapping for the edge: miniupnpc and libnatpmp from thirdparty/
+# compiled in, see thirdparty/README.md; runs in a thread (pthread or Windows)
+if(N2N_OPTION_USE_PORT_MAPPING AND (N2N_OPTION_USE_PTHREAD OR WIN32))
+  set(N2N_THIRDPARTY_PORT_MAPPING_SRCS
+        thirdparty/miniupnpc/src/addr_is_reserved.c
+        thirdparty/miniupnpc/src/connecthostport.c
+        thirdparty/miniupnpc/src/igd_desc_parse.c
+        thirdparty/miniupnpc/src/minisoap.c
+        thirdparty/miniupnpc/src/minissdpc.c
+        thirdparty/miniupnpc/src/miniupnpc.c
+        thirdparty/miniupnpc/src/miniwget.c
+        thirdparty/miniupnpc/src/minixml.c
+        thirdparty/miniupnpc/src/portlistingparse.c
+        thirdparty/miniupnpc/src/receivedata.c
+        thirdparty/miniupnpc/src/upnpcommands.c
+        thirdparty/miniupnpc/src/upnpdev.c
+        thirdparty/miniupnpc/src/upnperrors.c
+        thirdparty/miniupnpc/src/upnpreplyparse.c
+        thirdparty/libnatpmp/natpmp.c
+        thirdparty/libnatpmp/getgateway.c)
+  if(WIN32)
+    list(APPEND N2N_THIRDPARTY_PORT_MAPPING_SRCS thirdparty/libnatpmp/wingettimeofday.c)
+  endif(WIN32)
+  add_library(n2n_port_mapping_thirdparty STATIC ${N2N_THIRDPARTY_PORT_MAPPING_SRCS})
+  target_include_directories(n2n_port_mapping_thirdparty PUBLIC
+        thirdparty/miniupnpc/include thirdparty/libnatpmp)
+  target_compile_definitions(n2n_port_mapping_thirdparty PUBLIC MINIUPNP_STATICLIB NATPMP_STATICLIB)
+  if(WIN32)
+    # miniupnpc's own default (Windows XP or later for getnameinfo and friends)
+    target_compile_definitions(n2n_port_mapping_thirdparty PRIVATE _WIN32_WINNT=0x0501)
+    target_link_libraries(n2n_port_mapping_thirdparty ws2_32 iphlpapi)
+  else()
+    target_compile_definitions(n2n_port_mapping_thirdparty PRIVATE
+        MINIUPNPC_SET_SOCKET_TIMEOUT MINIUPNPC_GET_SRC_ADDR _BSD_SOURCE _DEFAULT_SOURCE)
+  endif(WIN32)
+  # the libraries' code is kept as released, their warnings are not ours to fix
+  target_compile_options(n2n_port_mapping_thirdparty PRIVATE -w)
+  target_compile_definitions(n2n PUBLIC N2N_HAVE_PORT_MAPPING)
+  target_link_libraries(n2n n2n_port_mapping_thirdparty)
+endif()
 
 
 if(N2N_OPTION_USE_PTHREAD)

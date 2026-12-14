@@ -119,6 +119,7 @@ enum sn_purge {SN_PURGEABLE = 0, SN_UNPURGEABLE = 1};
 #define N2N_EDGE_SUP_ATTEMPTS     3             /* Number of failed attmpts before moving on to next supernode. */
 #define N2N_PATHNAME_MAXLEN       256
 #define N2N_EDGE_MGMT_PORT        5644
+#define N2N_EDGE_PORT_FWD_WAIT_MS 4000          /* longest wait for a router port mapping before registering */
 #define N2N_SN_MGMT_PORT          5645
 
 enum n2n_mgmt_type {

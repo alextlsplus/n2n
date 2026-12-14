@@ -4,7 +4,7 @@
 
 ## 关于本 fork（tcp-improve 分支）
 
-本仓库 fork 自 [ntop/n2n](https://github.com/ntop/n2n)，基于 **3.0 稳定版**，主要改进 TCP 模式（`-S2`），供个人使用，不向上游提交。
+本仓库 fork 自 [ntop/n2n](https://github.com/ntop/n2n)，基于 **3.0 稳定版**，主要改进 TCP 模式（`-S2`）和 P2P 直连成功率，供个人使用，不向上游提交。
 
 **下载：** 编译好的程序在 [Releases](https://github.com/alextlsplus/n2n/releases/latest) 页面：
 
@@ -15,6 +15,7 @@
 
 **相对 3.0 的改进：**
 
+- **向路由器申请端口映射（NAT-PMP、UPnP）**：edge 默认请局域网里的路由器转发自己的 UDP 端口。映射成功后，即使对端在对称 NAT 后面也能 P2P 直连，否则只能经 supernode 中转。从上游 dev 分支回移并改进：做进 edge 里（上游是单独的 `n2n-portfwd` 工具）、只映射 UDP、映射有一小时期限并定期续期、edge 退出时删除、启动时先拿到映射再注册。miniupnpc 和 libnatpmp 直接编进程序，不需要安装其他库。路由器不支持时 edge 照常工作，启动多等 2 到 3 秒；用 `--no-port-forwarding` 关闭。详见 [doc/PortMapping.md](doc/PortMapping.md)。
 - **TCP 模式重写为非阻塞分帧**：每帧只发一次 `send()`；发送了一半的帧会先补发完整；发送缓冲区满时整帧丢弃（等同于 UDP 丢包），不再断开连接。
 - **修复 edge 断线即崩溃的问题**（`FD_ISSET(-1)` 导致 abort）；断线后 1 秒内自动重连并重新注册。
 - **Windows 支持 TCP 模式**。原版在 Windows 上禁用了 TCP，现已改为使用 `WSAGetLastError()` 判断错误，并加锁防止 TAP 线程和主线程的帧交错。
@@ -52,8 +53,12 @@ TCP 模式下所有流量都经过 supernode 中转，没有 P2P 直连。它只
     - 4 Mbit/s、60 ms、乱序切包的劣质链路；
     - 每 15 秒强制断线；
     - 畸形帧和 200 个空连接攻击。
+- 端口映射功能测试（[scripts/portmap-tests](scripts/portmap-tests)），在网络命名空间里用真实的 miniupnpd 模拟家用路由器：一个 edge 在普通家用路由器后面，另一个在对称 NAT 后面，测试以下场景：
+    - 不映射时两者只能经 supernode 中转；
+    - 经 NAT-PMP 或 UPnP 映射后两者 P2P 直连，edge 退出时映射被删除；
+    - 路由器不支持映射时 edge 照常经 supernode 工作。
 
-推送 `v*` 标签时会自动发布 Release。本地运行测试：`sudo scripts/tcp-tests/ci.sh <包含 edge 和 supernode 的目录>`。
+推送 `v*` 标签时会自动发布 Release。本地运行测试：`sudo scripts/tcp-tests/ci.sh <包含 edge 和 supernode 的目录>`；端口映射测试：`sudo scripts/portmap-tests/run.sh <同上>`（需要 miniupnpd 和 nftables）。
 
 ---
 
