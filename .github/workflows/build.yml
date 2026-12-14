@@ -85,8 +85,12 @@ jobs:
             docker pull -q centos:7 && break
             sleep $((attempt * 10))
           done
-          docker run --rm -v "$PWD:/w:ro" centos:7 sh -c \
-            '/w/edge --help | head -1 && /w/supernode -h | head -1 && /w/tools/n2n-keygen user pw | head -1'
+          docker run --rm -v "$PWD:/w:ro" -e V="static (${{ matrix.variant }})" centos:7 sh -c '
+            set -e
+            cat /etc/centos-release; ldd --version | head -1
+            /w/edge --help | grep "$V"
+            /w/supernode -h | grep "$V"
+            /w/tools/n2n-keygen user pw | grep "^\* user "'
 
       - name: Package
         run: |
