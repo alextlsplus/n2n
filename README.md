@@ -11,6 +11,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | `n2n-linux-x86_64.tar.gz` | `edge`、`supernode`、`n2n-keygen`，Ubuntu 24.04 编译，可在 Ubuntu 26.04 上运行 |
+| `n2n-android-arm64-v8a.tar.gz`、`n2n-android-armeabi-v7a.tar.gz` | 已 root 的 Android 设备用的命令行版 `edge`、`supernode`、`n2n-keygen` 和启动脚本（64 位 / 32 位 ARM），不是 App，用法见 [doc/Android.md](doc/Android.md) |
 | `n2n-windows-x64.zip` | `edge.exe`、`supernode.exe`、`n2n-keygen.exe`，只依赖系统 DLL；edge 需要先安装 [tap-windows6](https://github.com/OpenVPN/tap-windows6) 驱动 |
 
 **相对 3.0 的改进：**

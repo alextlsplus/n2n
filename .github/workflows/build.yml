@@ -1,5 +1,5 @@
 ---
-# Build and test n2n (tcp-improve) for Linux and Windows.
+# Build and test n2n (tcp-improve) for Linux, Windows and Android (rooted devices).
 # - every push / pull request: build, unit tests, TCP mode, supernode failover, direct path
 #   fallback and router port mapping functional tests
 # - tag "v*" pushed: additionally publish a GitHub release with the binaries
@@ -223,10 +223,70 @@ jobs:
           name: n2n-windows-x64
           path: n2n-windows-x64.zip
 
+  android:
+    name: Android ${{ matrix.abi }} build (NDK, for rooted devices)
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build (CMake, Android NDK preinstalled on the runner)
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "NDK: $NDK"
+          mkdir build-android && cd build-android
+          cmake .. \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=${{ matrix.abi }} \
+            -DANDROID_PLATFORM=android-24 \
+            -DN2N_OPTION_USE_OPENSSL=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+          make -j"$(nproc)" edge supernode n2n-keygen 2>&1 | tee build.log
+          # list the compiler's warnings about n2n's own sources (clang, informational)
+          grep -E '/src/.*\.c:[0-9]+:[0-9]+: warning' build.log | sort -u || true
+
+      - name: Check binaries (architecture, only system libraries, TCP and port mapping compiled in)
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          cd build-android
+          file edge supernode n2n-keygen
+          case "${{ matrix.abi }}" in
+            arm64-v8a)   file edge | grep -q 'ARM aarch64' ;;
+            armeabi-v7a) file edge | grep -q 'ARM, EABI5' ;;
+          esac
+          "$READELF" -d edge | grep NEEDED
+          ! "$READELF" -d edge supernode | grep NEEDED | grep -v -E 'lib(c|m|dl|log)\.so'
+          strings edge | grep -q -- "-S2 = via TCP"
+          strings edge | grep -q -- "--no-port-forwarding"
+          strings edge | grep -q -- "/dev/tun"
+
+      - name: Package
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          mkdir -p dist/n2n
+          cp build-android/edge build-android/supernode build-android/n2n-keygen dist/n2n/
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" dist/n2n/edge dist/n2n/supernode dist/n2n/n2n-keygen
+          cp packages/android/n2n-android.sh dist/n2n/
+          chmod 755 dist/n2n/*
+          cp doc/Android.md doc/TcpMode.md doc/PortMapping.md doc/Failover.md README.md LICENSE dist/n2n/
+          chmod 644 dist/n2n/*.md dist/n2n/LICENSE
+          # BSD-3-Clause: binary distributions carry the notices of the compiled-in libraries
+          cp thirdparty/miniupnpc/LICENSE dist/n2n/LICENSE.miniupnpc
+          cp thirdparty/libnatpmp/LICENSE dist/n2n/LICENSE.libnatpmp
+          tar -C dist -czf n2n-android-${{ matrix.abi }}.tar.gz n2n
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: n2n-android-${{ matrix.abi }}
+          path: n2n-android-${{ matrix.abi }}.tar.gz
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, tcp-tests, portmap-tests, failover-tests, p2p-fallback-tests, windows]
+    needs: [linux, tcp-tests, portmap-tests, failover-tests, p2p-fallback-tests, windows, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -244,4 +304,6 @@ jobs:
           files: |
             n2n-linux-x86_64.tar.gz
             n2n-windows-x64.zip
+            n2n-android-arm64-v8a.tar.gz
+            n2n-android-armeabi-v7a.tar.gz
           generate_release_notes: true
