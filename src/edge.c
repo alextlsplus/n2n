@@ -1294,6 +1294,16 @@ int main (int argc, char* argv[]) {
                                                        now);
                 }
             }
+            // tcp: connection refused or reset: close it like the main loop does, otherwise the
+            // dead socket stays readable and this loop spins; the runlevel 3 timeout connects again
+            if(eee->conf.connect_tcp && eee->tcp_failed) {
+                traceEvent(TRACE_WARNING, "tcp connection to supernode [%s] failed, retrying",
+                                          eee->curr_sn->ip_addr);
+                supernode_disconnect(eee);
+            }
+        } else if(seek_answer) {
+            // tcp connection closed: wait for the runlevel 3 timeout instead of spinning
+            sleep(1);
         }
         seek_answer = 1;
 

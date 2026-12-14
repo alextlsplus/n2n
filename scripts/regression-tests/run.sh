@@ -9,6 +9,9 @@
 #   tcp-auto-ip   TCP mode (-S2) without -a: the supernode hands out the IP
 #                 address. The bootstrap used to drop its request while the
 #                 non-blocking connect() was pending, and retried forever.
+#   tcp-refused   TCP mode, supernode port refused: the bootstrap kept the dead
+#                 socket, which stayed readable: 100 % CPU and millions of log
+#                 lines.
 #   daemon        default (daemon) mode: fork() keeps only the calling thread,
 #                 the resolver and router port mapping threads were lost.
 #   federation    three federated supernodes: edge A on the third one, edge B
@@ -108,6 +111,26 @@ test_tcp_auto_ip () {
     fi
   else
     fail "tcp-auto-ip: no address after 15 s (A: '${ipa}', B: '${ipb}')"
+  fi
+  stop_all
+}
+
+# ---------------------------------------------------------------------------
+test_tcp_refused () {
+  local pid ticks lines
+  say "TCP mode, supernode port refused: the edge retries without spinning"
+  bg edge-refused fo-a "$BIN/edge" -c regnet -k regsecret -I reg-a -l 10.98.0.1:7799 -S2 -f
+  pid=$LAST_PID
+  sleep 8
+  # utime + stime of the edge, in clock ticks (usually 100 per second)
+  ticks=$(pgrep -P "$pid" -f "$BIN/edge" | head -n 1 | xargs -I{} awk '{ print $14 + $15 }' /proc/{}/stat 2>/dev/null)
+  [ -z "$ticks" ] && ticks=$(awk '{ print $14 + $15 }' "/proc/$pid/stat" 2>/dev/null)
+  lines=$(wc -l < "$LOG/edge-refused.log")
+  echo "     cpu ticks in 8 s: ${ticks:-?}, log lines: $lines"
+  if [ -n "$ticks" ] && [ "$ticks" -lt 100 ] && [ "$lines" -lt 500 ]; then
+    pass "tcp-refused: no busy loop"
+  else
+    fail "tcp-refused: busy loop (cpu ticks ${ticks:-?}, $lines log lines in 8 s)"
   fi
   stop_all
 }
@@ -221,6 +244,7 @@ test_federation () {
 "$NET" up || exit 1
 
 test_tcp_auto_ip
+test_tcp_refused
 test_daemon
 test_federation
 
