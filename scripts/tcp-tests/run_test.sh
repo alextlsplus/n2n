@@ -48,11 +48,12 @@ res "recovery after overload" "${REC}s"
 P=$(ip netns exec e1 ping -c 10 -i 0.2 -W 2 192.168.200.2 2>&1 | grep -oE '[0-9]+% packet loss')
 res "ping after overload" "${P:-FAIL}"
 # supernode restart
-kill $(cat $OUT/sn.pid); sleep 3; start_sn
+kill "$(cat "$OUT/sn.pid")"; sleep 3; start_sn
 sleep 20
 P=$(ip netns exec e1 ping -c 10 -i 0.2 -W 2 192.168.200.2 2>&1 | grep -oE '[0-9]+% packet loss')
 res "ping 20s after SN restart" "${P:-FAIL}"
-pgrep -f "$BIN/edge" >/dev/null && res "edges alive" yes || res "edges alive" NO
-res "SN cpu% (top)" "$(top -b -n1 -p $(cat $OUT/sn.pid) | tail -1 | awk '{print $9}')"
-kill $E1 $E2 $PROXY $(cat $OUT/sn.pid) 2>/dev/null; sleep 1; pkill -f iperf3
+# both edges (pgrep would be happy with either one)
+kill -0 $E1 2>/dev/null && kill -0 $E2 2>/dev/null && res "edges alive" yes || res "edges alive" NO
+res "SN cpu% (top)" "$(top -b -n1 -p "$(cat "$OUT/sn.pid")" | tail -1 | awk '{print $9}')"
+kill "$E1" "$E2" ${PROXY:+"$PROXY"} "$(cat "$OUT/sn.pid")" 2>/dev/null; sleep 1; pkill -f iperf3
 bash $S/netsetup.sh down

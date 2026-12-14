@@ -25,7 +25,19 @@ MGMT_BASE=5645                  # 第 i 个进程的管理端口 = 5645 + i，�
 
 die() { echo "错误：$*" >&2; exit 1; }
 need_root() { [ "$(id -u)" -eq 0 ] || die "需要 root 运行"; }
+# shellcheck source=/dev/null
 load_state() { [ -f "$STATE" ] || die "尚未安装，先运行 install"; . "$STATE"; }
+
+# n2n 的长度上限：用户名（设备描述）16 字节、community 20 字节，都含结尾的 \0。
+# 只允许这些字符，用户名放进 grep/sed 的模式里也安全
+valid_user() {
+    printf '%s' "$1" | grep -q -E '^[A-Za-z0-9_-]{1,15}$' \
+        || die "用户名 '$1' 无效：1 到 15 个字符，只能用字母、数字、_ 和 -"
+}
+valid_community() {
+    printf '%s' "$1" | grep -q -E '^[A-Za-z0-9_-]{1,19}$' \
+        || die "community '$1' 无效：1 到 19 个字符，只能用字母、数字、_ 和 -"
+}
 
 port_busy() { # $1 = 端口；UDP 或 TCP 被占用都算
     [ -n "$(ss -Hlun "sport = :$1" 2>/dev/null)" ] || [ -n "$(ss -Hltn "sport = :$1" 2>/dev/null)" ]
@@ -52,12 +64,14 @@ cmd_install() {
         esac
     done
     [ -n "$public_ip" ] || die "缺少 --public-ip（edge 实际访问的公网 IPv4 地址）"
+    valid_community "$community"
     [ -n "$bin_dir" ] || die "缺少 --bin-dir（解压后含 supernode、n2n-keygen 的目录）"
     [ -x "$bin_dir/supernode" ] && [ -x "$bin_dir/n2n-keygen" ] || die "$bin_dir 下找不到 supernode 或 n2n-keygen"
     command -v systemctl >/dev/null || die "需要 systemd"
     command -v ss >/dev/null || die "需要 ss（iproute2）"
 
     if [ -f "$STATE" ]; then
+        # shellcheck source=/dev/null
         . "$STATE"
         echo "检测到已有安装，沿用原联邦名；端口改为：$ports"
         local old_ports="$PORTS"
@@ -178,6 +192,7 @@ EOF
 cmd_add_user() {
     need_root; load_state
     local user="${1:-}"; [ -n "$user" ] || die "用法：add-user <用户名>"
+    valid_user "$user"
     grep -q "^\* $user " "$COMMUNITY_FILE" && die "用户 $user 已存在"
     local pw pw2
     read -rsp "为 $user 设置密码：" pw; echo
@@ -194,6 +209,7 @@ cmd_add_user() {
 cmd_del_user() {
     need_root; load_state
     local user="${1:-}"; [ -n "$user" ] || die "用法：del-user <用户名>"
+    valid_user "$user"
     grep -q "^\* $user " "$COMMUNITY_FILE" || die "没有用户 $user"
     sed -i "/^\* $user /d" "$COMMUNITY_FILE"
     echo "已删除用户 $user"
@@ -212,6 +228,7 @@ cmd_status() {
 cmd_edge_conf() {
     need_root; load_state
     local user="${1:-}" mode="${2:-udp}"; [ -n "$user" ] || die "用法：edge-conf <用户名> [tcp]"
+    valid_user "$user"
     local pub; pub="$("$SBIN/n2n-keygen" -F "$FEDERATION")"
     echo "# edge 配置：$user（$mode 模式）。把 <...> 换成实际值后保存为 edge.conf"
     echo "-c $COMMUNITY"

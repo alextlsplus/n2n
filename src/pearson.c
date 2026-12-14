@@ -21,7 +21,13 @@
 // this is free and unencumbered software released into the public domain
 
 
+#include <string.h>    // memcpy()
 #include "pearson.h"
+
+
+/* input and output need not be aligned: memcpy() is a plain load/store where the cpu allows it */
+static inline uint64_t pearson_ld64 (const void *p) { uint64_t v; memcpy(&v, p, sizeof(v)); return v; }
+static inline void pearson_st64 (uint8_t *p, int i, uint64_t v) { memcpy(p + 8 * i, &v, sizeof(v)); }
 
 
 // Christopher Wellons' triple32 from https://github.com/skeeto/hash-prospector
@@ -67,8 +73,8 @@
 
 void pearson_hash_256 (uint8_t *out, const uint8_t *in, size_t len) {
 
-    uint64_t *current;
-    current = (uint64_t*)in;
+    const uint8_t *current;
+    current = in;
     uint64_t org_len = len;
     uint64_t hash1 = 0;
     uint64_t hash2 = 0;
@@ -77,12 +83,12 @@ void pearson_hash_256 (uint8_t *out, const uint8_t *in, size_t len) {
 
     while (len > 7) {
         // digest words little endian first
-        hash_round(hash, le64toh(*current), 1);
-        hash_round(hash, le64toh(*current), 2);
-        hash_round(hash, le64toh(*current), 3);
-        hash_round(hash, le64toh(*current), 4);
+        hash_round(hash, le64toh(pearson_ld64(current)), 1);
+        hash_round(hash, le64toh(pearson_ld64(current)), 2);
+        hash_round(hash, le64toh(pearson_ld64(current)), 3);
+        hash_round(hash, le64toh(pearson_ld64(current)), 4);
 
-        current++;
+        current += 8;
         len-=8;
     }
 
@@ -94,12 +100,12 @@ void pearson_hash_256 (uint8_t *out, const uint8_t *in, size_t len) {
 
     while(len) {
         // byte-wise, no endianess
-        hash_round(hash, *(uint8_t*)current, 1);
-        hash_round(hash, *(uint8_t*)current, 2);
-        hash_round(hash, *(uint8_t*)current, 3);
-        hash_round(hash, *(uint8_t*)current, 4);
+        hash_round(hash, *current, 1);
+        hash_round(hash, *current, 2);
+        hash_round(hash, *current, 3);
+        hash_round(hash, *current, 4);
 
-        current = (uint64_t*)((uint8_t*)current + 1);
+        current++;
         len--;
     }
 
@@ -115,32 +121,27 @@ void pearson_hash_256 (uint8_t *out, const uint8_t *in, size_t len) {
     hash_round(hash, org_len, 4);
 
     // hash string is stored big endian, the natural way to read
-    uint64_t *o;
-    o = (uint64_t*)out;
-    *o = htobe64(hash4);
-    o++;
-    *o = htobe64(hash3);
-    o++;
-    *o = htobe64(hash2);
-    o++;
-    *o = htobe64(hash1);
+    pearson_st64(out, 0, htobe64(hash4));
+    pearson_st64(out, 1, htobe64(hash3));
+    pearson_st64(out, 2, htobe64(hash2));
+    pearson_st64(out, 3, htobe64(hash1));
 }
 
 
 void pearson_hash_128 (uint8_t *out, const uint8_t *in, size_t len) {
 
-    uint64_t *current;
-    current = (uint64_t*)in;
+    const uint8_t *current;
+    current = in;
     uint64_t org_len = len;
     uint64_t hash1 = 0;
     uint64_t hash2 = 0;
 
     while (len > 7) {
         // digest words little endian first
-        hash_round(hash, le64toh(*current), 1);
-        hash_round(hash, le64toh(*current), 2);
+        hash_round(hash, le64toh(pearson_ld64(current)), 1);
+        hash_round(hash, le64toh(pearson_ld64(current)), 2);
 
-        current++;
+        current += 8;
         len-=8;
     }
 
@@ -150,10 +151,10 @@ void pearson_hash_128 (uint8_t *out, const uint8_t *in, size_t len) {
 
     while(len) {
         // byte-wise, no endianess
-        hash_round(hash, *(uint8_t*)current, 1);
-        hash_round(hash, *(uint8_t*)current, 2);
+        hash_round(hash, *current, 1);
+        hash_round(hash, *current, 2);
 
-        current = (uint64_t*)((uint8_t*)current + 1);
+        current++;
         len--;
     }
 
@@ -165,26 +166,23 @@ void pearson_hash_128 (uint8_t *out, const uint8_t *in, size_t len) {
     hash_round(hash, org_len, 2);
 
     // hash string is stored big endian, the natural way to read
-    uint64_t *o;
-    o = (uint64_t*)out;
-    *o = htobe64(hash2);
-    o++;
-    *o = htobe64(hash1);
+    pearson_st64(out, 0, htobe64(hash2));
+    pearson_st64(out, 1, htobe64(hash1));
 }
 
 
 uint64_t pearson_hash_64 (const uint8_t *in, size_t len) {
 
-    uint64_t *current;
-    current = (uint64_t*)in;
+    const uint8_t *current;
+    current = in;
     uint64_t org_len = len;
     uint64_t hash1 = 0;
 
     while(len > 7) {
         // digest words little endian first
-        hash_round(hash, le64toh(*current), 1);
+        hash_round(hash, le64toh(pearson_ld64(current)), 1);
 
-        current++;
+        current += 8;
         len-=8;
     }
 
@@ -192,9 +190,9 @@ uint64_t pearson_hash_64 (const uint8_t *in, size_t len) {
     hash1 = ~hash1;
     while(len) {
         // byte-wise, no endianess
-        hash_round(hash, *(uint8_t*)current, 1);
+        hash_round(hash, *current, 1);
 
-        current = (uint64_t*)((uint8_t*)current + 1);
+        current++;
         len--;
     }
 

@@ -48,9 +48,9 @@ bg () { # log_name ns command...   runs in the background, remembers the pid
 }
 
 stop_pid () { # pid: SIGTERM and wait up to 15 s, the edge removes its mapping on the way out
-  local p=$1 i
+  local p=$1 _
   kill "$p" 2>/dev/null
-  for i in $(seq 1 30); do kill -0 "$p" 2>/dev/null || return 0; sleep 0.5; done
+  for _ in $(seq 1 30); do kill -0 "$p" 2>/dev/null || return 0; sleep 0.5; done
   kill -9 "$p" 2>/dev/null
   return 1
 }
@@ -112,8 +112,8 @@ stop_edges () {
 
 # pings A -> B and reports how A reaches B after up to P2P_TIMEOUT seconds
 wait_for_p2p () {
-  local i mode=none
-  for i in $(seq 1 "$P2P_TIMEOUT"); do
+  local _ mode=none
+  for _ in $(seq 1 "$P2P_TIMEOUT"); do
     ip netns exec pm-a ping -c1 -W1 10.99.0.2 >/dev/null 2>&1
     ip netns exec pm-b ping -c1 -W1 10.99.0.1 >/dev/null 2>&1
     mode=$(ip netns exec pm-a python3 "$HERE/peer_mode.py" "$MAC_B")
@@ -124,8 +124,8 @@ wait_for_p2p () {
 }
 
 overlay_works () {
-  local i
-  for i in $(seq 1 20); do
+  local _
+  for _ in $(seq 1 20); do
     ip netns exec pm-a ping -c1 -W1 10.99.0.2 >/dev/null 2>&1 && return 0
   done
   return 1
@@ -158,7 +158,7 @@ for method in natpmp upnp; do
   start_miniupnpd "$method"
   start_edges "$method"
   t0=$(date +%s)
-  for i in $(seq 1 30); do log_has "edge-a-$method" "port mapping: $label router forwards" && break; sleep 0.5; done
+  for _ in $(seq 1 30); do log_has "edge-a-$method" "port mapping: $label router forwards" && break; sleep 0.5; done
   if log_has "edge-a-$method" "port mapping: $label router forwards"; then
     pass "edge reports a $label mapping after $(( $(date +%s) - t0 )) s"
   else
@@ -182,7 +182,7 @@ done
 # 4. nothing answers ----------------------------------------------------------
 say "4. no port mapping service: the edge carries on through the supernode"
 start_edges none
-for i in $(seq 1 30); do log_has edge-a-none "port mapping: no router" && break; sleep 0.5; done
+for _ in $(seq 1 30); do log_has edge-a-none "port mapping: no router" && break; sleep 0.5; done
 if log_has edge-a-none "port mapping: no router"; then pass "edge reports that no router answered"; else fail "no report about the missing service"; fi
 if overlay_works; then pass "overlay reachable through the supernode"; else fail "overlay not reachable"; fi
 t0=$(date +%s)

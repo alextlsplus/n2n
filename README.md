@@ -37,6 +37,7 @@
     - supernode：edge 从同一地址和端口经新 TCP 连接回来时，改用新连接；清理过期 edge 时不再误关已被其他连接复用的 socket；
     - 多线程：日志时间、`-l` 地址解析和端口映射日志不再使用线程间共享的缓冲区，解析线程的锁在线程启动前初始化；
     - Windows：supernode 最多可接受约 1000 个 TCP 连接（原来约 55 个）；修复线程创建宏把句柄写错的问题；消除会在 GCC 14 上变成编译错误的几处警告。
+    - 加密和校验（AES、ChaCha20、Speck、Twofish、包头加密、Pearson 哈希）不再按 4 或 8 字节对齐方式读写数据包：在要求对齐的 CPU（部分 MIPS、ARM 路由器）上可能出错或很慢；修复 Twofish 里的有符号移位未定义行为。由 AddressSanitizer/UndefinedBehaviorSanitizer 测试发现，加密结果与原来逐字节一致（单元测试的测试向量）。
 - **其他修复**：
     - `-n` 参数格式错误时可能崩溃；
     - 多处日志格式串错误、socket 泄漏；
@@ -57,11 +58,13 @@ edge -c mynetwork -k mysecretpass -a 192.168.100.1 -l <supernode地址>:443 -S2 
 
 TCP 模式下所有流量都经过 supernode 中转，没有 P2P 直连。它只解决"UDP 被封"的问题，不做流量伪装，可能被 DPI 识别。详见 [doc/TcpMode.md](doc/TcpMode.md)。
 
-**自动编译和测试**（[.github/workflows/build.yml](.github/workflows/build.yml)）：每次推送都会执行以下检查：
+**自动编译和测试**（[.github/workflows/build.yml](.github/workflows/build.yml)）：每个 pull request 和每次推送到 `tcp-improve` 都会执行以下检查：
 
-- Linux 编译 + `make test`；
-- Windows 交叉编译；
-- TCP 功能测试（[scripts/tcp-tests](scripts/tcp-tests)），在网络命名空间里封掉 UDP，测试以下场景：
+- Linux 编译（autotools 和 CMake 各一次）+ `make test`；
+- 用 AddressSanitizer 和 UndefinedBehaviorSanitizer 编译，跑 `make test` 和回归测试；
+- 用 shellcheck 检查所有脚本；
+- Windows 交叉编译、Android 编译；
+- TCP 功能测试（[scripts/tcp-tests](scripts/tcp-tests)），在网络命名空间里封掉 UDP，测试以下场景（含 iperf3 吞吐量下限）：
     - 正常网络；
     - 4 Mbit/s、60 ms、乱序切包的劣质链路；
     - 每 15 秒强制断线；
@@ -71,9 +74,10 @@ TCP 模式下所有流量都经过 supernode 中转，没有 P2P 直连。它只
     - 经 NAT-PMP 或 UPnP 映射后两者 P2P 直连，edge 退出时映射被删除；
     - 路由器不支持映射时 edge 照常经 supernode 工作。
 - 直连回落测试（[scripts/p2p-fallback-tests](scripts/p2p-fallback-tests)），两个 P2P 直连的 edge，直连双向或单向中断时，要求 5 秒内改经 supernode 中转、直连恢复后回到 P2P；另外在直连上加 10% 随机丢包、单向发流量 60 秒，不能放弃直连。
-- supernode 切换测试（[scripts/failover-tests](scripts/failover-tests)），两个组成联邦的 supernode，UDP 和 TCP 模式下分别让 edge 当前的 supernode 停机、对它封端口，要求 9 秒内切换、中转流量中断不超过 10 秒；另外在 10% 随机丢包下运行 90 秒，edge 不能放弃正常的 supernode。
+- supernode 切换测试（[scripts/failover-tests](scripts/failover-tests)），两个组成联邦的 supernode，UDP 和 TCP 模式下分别让 edge 当前的 supernode 停机、对它封端口，要求 9 秒内切换、中转流量中断不超过 10 秒；另外在 10% 随机丢包下（UDP 和 TCP 模式各一次）运行 90 秒，edge 不能放弃正常的 supernode。
+- 回归测试（[scripts/regression-tests](scripts/regression-tests)）：TCP 模式不带 `-a` 自动分配 IP、端口被拒绝时不空转、后台模式线程齐全、3 个 supernode 的联邦切换、所有 supernode 失联后找回恢复的那个。
 
-推送 `v*` 标签时会自动发布 Release。本地运行测试：`sudo scripts/tcp-tests/ci.sh <包含 edge 和 supernode 的目录>`；端口映射测试：`sudo scripts/portmap-tests/run.sh <同上>`（需要 miniupnpd 和 nftables）；切换测试：`sudo scripts/failover-tests/run.sh <同上>`，直连回落测试：`sudo scripts/p2p-fallback-tests/run.sh <同上>`（都需要 nftables）。
+推送 `v*` 标签时会自动发布 Release。本地运行测试：`sudo scripts/tcp-tests/ci.sh <包含 edge 和 supernode 的目录>`；端口映射测试：`sudo scripts/portmap-tests/run.sh <同上>`（需要 miniupnpd 和 nftables）；切换测试：`sudo scripts/failover-tests/run.sh <同上>`，直连回落测试：`sudo scripts/p2p-fallback-tests/run.sh <同上>`，回归测试：`sudo scripts/regression-tests/run.sh <同上>`（都需要 nftables）。
 
 ---
 

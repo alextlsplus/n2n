@@ -58,9 +58,9 @@ bg () { # log_name ns command...
 }
 
 stop_pid () {
-  local p=$1 i
+  local p=$1 _
   kill "$p" 2>/dev/null
-  for i in $(seq 1 20); do kill -0 "$p" 2>/dev/null || return 0; sleep 0.5; done
+  for _ in $(seq 1 20); do kill -0 "$p" 2>/dev/null || return 0; sleep 0.5; done
   kill -9 "$p" 2>/dev/null
 }
 
@@ -86,8 +86,8 @@ stop_all () {
 }
 
 wait_p2p () { # seconds; 0 when both edges are peer-to-peer
-  local i
-  for i in $(seq 1 $(($1 * 2))); do
+  local _
+  for _ in $(seq 1 $(($1 * 2))); do
     ip netns exec fo-a ping -c1 -W1 10.97.0.2 >/dev/null 2>&1
     [ "$(mode_a)" = p2p ] && [ "$(mode_b)" = p2p ] && return 0
     sleep 0.5
@@ -126,7 +126,7 @@ heal_path () {
 }
 
 scenario () { # both | one-way
-  local name=$1 t_break t_heal t_back gap back i pingpid
+  local name=$1 t_break t_heal t_back gap back _ pingpid
   say "direct path breaks: $name"
   start_all "$name"
   if ! wait_p2p 30; then
@@ -141,7 +141,7 @@ scenario () { # both | one-way
 
   t_break=$(now)
   break_path "$name"
-  for i in $(seq 1 120); do
+  for _ in $(seq 1 120); do
     [ "$(replies_after "$LOG/ping-$name.log" "$t_break")" -ge 15 ] && break
     sleep 0.5
   done
@@ -151,7 +151,7 @@ scenario () { # both | one-way
   t_heal=$(now)
   heal_path
   t_back=""
-  for i in $(seq 1 $((MAX_BACK * 2 + 20))); do
+  for _ in $(seq 1 $((MAX_BACK * 2 + 20))); do
     if [ "$(mode_a)" = p2p ] && [ "$(mode_b)" = p2p ]; then t_back=$(now); break; fi
     sleep 0.5
   done
@@ -168,7 +168,7 @@ scenario () { # both | one-way
 }
 
 loss_test () {
-  local name=loss fallbacks i flow
+  local name=loss fallbacks flow
   say "10% loss on the direct path, traffic from A to B only, ${LOSS_SECS} s: keep the direct path"
   start_all "$name"
   if ! wait_p2p 30; then

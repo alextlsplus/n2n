@@ -30,7 +30,7 @@ the connection.
   kept and completed before anything else is sent, so the stream never de-synchronizes.
   A frame that finds the send buffer full is dropped, just as a UDP datagram would be lost on a
   congested link. One slow edge can therefore never stall the supernode.
-- The edge connects asynchronously (`N2N_TCP_CONNECT_TIMEOUT`, 5 s) and registers as soon as
+- The edge connects asynchronously (`N2N_TCP_CONNECT_TIMEOUT`, 3 s) and registers as soon as
   the connection is established. A lost connection is re-established immediately; with several
   supernodes (`-l` multiple times) the next one is tried.
 - TCP keepalive is enabled on both sides (30 s idle, 3 probes every 10 s) to detect connections

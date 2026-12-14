@@ -14,8 +14,8 @@
 #          the supernode keeps working for everybody else
 # Reported: how long until edge A is registered with the other supernode, and
 # the longest pause in a ping from A to B (5 per second) relayed through the
-# supernodes. Then, with 10% random packet loss on edge A's link for 90 s, the
-# edge must not move between supernodes.
+# supernodes. Then, with 10% random packet loss on edge A's link for 90 s (UDP
+# and TCP mode), the edge must not give up on its supernode.
 
 set -u
 
@@ -56,10 +56,10 @@ bg () { # log_name ns command...
 }
 
 stop_pid () {
-  local p=$1 i
+  local p=$1 _
   kill -CONT "$p" 2>/dev/null
   kill "$p" 2>/dev/null
-  for i in $(seq 1 20); do kill -0 "$p" 2>/dev/null || return 0; sleep 0.5; done
+  for _ in $(seq 1 20); do kill -0 "$p" 2>/dev/null || return 0; sleep 0.5; done
   kill -9 "$p" 2>/dev/null
 }
 
@@ -93,8 +93,8 @@ stop_edges () {
 current_a () { ip netns exec fo-a python3 "$HERE/current_sn.py"; }
 
 wait_ready () { # edge A registered and the overlay working
-  local i sn
-  for i in $(seq 1 60); do
+  local _ sn
+  for _ in $(seq 1 60); do
     sn=$(current_a)
     if [ "$sn" != "none" ] && ip netns exec fo-a ping -c1 -W1 10.97.0.2 >/dev/null 2>&1; then
       echo "$sn"; return 0
@@ -129,7 +129,7 @@ block () { # port: drop edge A's packets to it, silently, both protocols
 unblock () { ip netns exec fo-sn nft flush chain inet fotest input; }
 
 scenario () { # mode(udp|tcp) failure(stop|block)
-  local mode=$1 failure=$2 opt name sn other t_fail t_switch sw gap i cur pingpid
+  local mode=$1 failure=$2 opt name sn other t_fail t_switch sw gap _ cur pingpid
   case $mode in udp) opt=-S1 ;; tcp) opt=-S2 ;; esac
   name="$mode-$failure"
   say "$mode (${opt}), supernode $failure"
@@ -163,14 +163,14 @@ scenario () { # mode(udp|tcp) failure(stop|block)
   fi
 
   t_switch=""
-  for i in $(seq 1 $((GIVE_UP * 5))); do
+  for _ in $(seq 1 $((GIVE_UP * 5))); do
     cur=$(current_a)
     if [ "$cur" = "$other" ]; then t_switch=$(now); break; fi
     sleep 0.2
   done
 
   # let the ping recover (or not) before measuring its pauses
-  for i in $(seq 1 $((GIVE_UP * 2))); do
+  for _ in $(seq 1 $((GIVE_UP * 2))); do
     [ "$(replies_after "$LOG/ping-$name.log" "$t_fail")" -ge 10 ] && break
     sleep 0.5
   done
@@ -194,24 +194,27 @@ scenario () { # mode(udp|tcp) failure(stop|block)
 # Edge A must not give up on its supernode because of random loss. (The edge
 # may still move now and then when its periodic load comparison of the
 # supernodes, every 30 s, prefers the other one; that is not counted.)
-loss_test () {
-  local name=udp-loss start_sn i cur moves=0 last giveups
-  say "udp (-S1), 10% random loss on edge A's link for ${LOSS_SECS} s: no giving up on the supernode"
+loss_test () { # <proto: udp | tcp>
+  local proto=$1 name="$1-loss" start_sn cur moves=0 last giveups end mode
+  [ "$proto" = tcp ] && mode=-S2 || mode=-S1
+  say "$proto ($mode), 10% random loss on edge A's link for ${LOSS_SECS} s: no giving up on the supernode"
   start_supernodes "$name"
-  start_edges "$name" -S1
+  start_edges "$name" "$mode"
   start_sn=$(wait_ready)
   sleep 3
-  ip netns exec fo-a nft add rule inet fotest input  udp sport '{ 7701, 7702 }' numgen random mod 10 0 drop
-  ip netns exec fo-a nft add rule inet fotest output udp dport '{ 7701, 7702 }' numgen random mod 10 0 drop
+  ip netns exec fo-a nft add rule inet fotest input  "$proto" sport '{ 7701, 7702 }' numgen random mod 10 0 drop
+  ip netns exec fo-a nft add rule inet fotest output "$proto" dport '{ 7701, 7702 }' numgen random mod 10 0 drop
   last=$start_sn
-  for i in $(seq 1 "$LOSS_SECS"); do
+  # by the clock: each look at the edge takes time too
+  end=$(( $(date +%s) + LOSS_SECS ))
+  while [ "$(date +%s)" -lt "$end" ]; do
     cur=$(current_a)
     if [ "$cur" != "none" ] && [ "$cur" != "$last" ]; then moves=$((moves + 1)); last=$cur; fi
     sleep 0.5
   done
   ip netns exec fo-a nft flush chain inet fotest input
   ip netns exec fo-a nft flush chain inet fotest output
-  giveups=$(grep -c -E 'has not answered|not responding' "$LOG/edge-a-$name.log")
+  giveups=$(grep -c -E 'has not answered|not responding|timed out|failed, retrying' "$LOG/edge-a-$name.log")
   echo "     gave up on a supernode: $giveups times; moves between supernodes: $moves"
   SUMMARY="$SUMMARY$(printf '%-12s gave up %d times, moved %d times in %d s with 10%% loss' "$name" "$giveups" "$moves" "$LOSS_SECS")\n"
   if [ "$MEASURE_ONLY" != 1 ]; then
@@ -231,7 +234,8 @@ for mode in udp tcp; do
     scenario "$mode" "$failure"
   done
 done
-loss_test
+loss_test udp
+loss_test tcp
 
 echo
 echo "summary:"
