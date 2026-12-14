@@ -658,8 +658,14 @@ int resolve_create_thread (n2n_resolve_parameter_t **param, struct peer_info *sn
 void resolve_cancel_thread (n2n_resolve_parameter_t *param) {
 
 #ifdef HAVE_PTHREAD
+#ifdef __ANDROID__
+    // bionic has no pthread_cancel(): the thread ends with the process (shutting down anyway);
+    // param stays allocated, the thread may still use it
+    pthread_detach(param->id);
+#else
     pthread_cancel(param->id);
     free(param);
+#endif
 #endif
 }
 

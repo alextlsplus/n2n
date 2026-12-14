@@ -1024,13 +1024,18 @@ int main (int argc, char* argv[]) {
     ec.mtu = DEFAULT_MTU;
     ec.daemon = 1;        /* By default run in daemon mode. */
 
-#ifndef WIN32
+#if !defined(WIN32) && !defined(__ANDROID__)
     if(((pw = getpwnam("n2n")) != NULL) ||
        ((pw = getpwnam("nobody")) != NULL)) {
         ec.userid = pw->pw_uid;
         ec.groupid = pw->pw_gid;
     }
+#elif defined(__ANDROID__)
+    (void)pw;
 #endif
+    /* Android: stays root unless -u/-g are given. A user without the 'inet' group (3003) may not be
+     * allowed to open sockets there, and the edge opens new ones when it reconnects or changes
+     * supernode. */
 
 #ifdef WIN32
     ec.tuntap_dev_name[0] = '\0';

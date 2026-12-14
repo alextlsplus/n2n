@@ -47,7 +47,10 @@ OPTION(N2N_OPTION_USE_ZSTD "USE ZSTD Library" OFF)
 OPTION(N2N_OPTION_USE_PORT_MAPPING "Build router port mapping (NAT-PMP, UPnP) into the edge" ON)
 
 
-if(N2N_OPTION_USE_PTHREAD)
+if(N2N_OPTION_USE_PTHREAD AND ANDROID)
+  # Android: pthread is part of libc (bionic), there is no libpthread to link
+  ADD_DEFINITIONS("-DHAVE_PTHREAD")
+elseif(N2N_OPTION_USE_PTHREAD)
   find_library(PTHREAD_LIB pthread)
   if(PTHREAD_LIB)
     ADD_DEFINITIONS("-DHAVE_PTHREAD")
@@ -55,7 +58,7 @@ if(N2N_OPTION_USE_PTHREAD)
     MESSAGE(WARNING "libpthread not found.")
     set(N2N_OPTION_USE_PTHREAD OFF)   
   endif(PTHREAD_LIB)
-endif(N2N_OPTION_USE_PTHREAD)
+endif()
 
 if(NOT DEFINED N2N_OPTION_USE_OPENSSL)
 set(N2N_OPTION_USE_OPENSSL OFF)
@@ -190,9 +193,9 @@ if(N2N_OPTION_USE_PORT_MAPPING AND (N2N_OPTION_USE_PTHREAD OR WIN32))
 endif()
 
 
-if(N2N_OPTION_USE_PTHREAD)
+if(N2N_OPTION_USE_PTHREAD AND NOT ANDROID)
   target_link_libraries(n2n pthread)
-endif(N2N_OPTION_USE_PTHREAD)
+endif()
 
 if(N2N_OPTION_USE_OPENSSL)
 #  target_link_libraries(n2n crypto)

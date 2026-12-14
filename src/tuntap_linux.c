@@ -118,6 +118,11 @@ int tuntap_open (tuntap_dev *device,
     struct msghdr msg;
 
     device->fd = open(tuntap_device, O_RDWR);
+    if((device->fd < 0) && (errno == ENOENT)) {
+        // Android has the device at /dev/tun
+        tuntap_device = "/dev/tun";
+        device->fd = open(tuntap_device, O_RDWR);
+    }
     if(device->fd < 0) {
         traceEvent(TRACE_ERROR, "tuntap open() error: %s[%d]. Is the tun kernel module loaded?\n", strerror(errno), errno);
         return -1;
