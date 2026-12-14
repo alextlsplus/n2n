@@ -1000,6 +1000,8 @@ int main (int argc, char* argv[]) {
     time_t now, last_action = 0;  /*            timeout */
     macstr_t mac_buf;             /*            output mac address */
     fd_set socket_mask;           /*            for supernode answer */
+    fd_set write_mask;            /*            tcp: connect() completion */
+    int use_write_mask;
     struct timeval wait_time;     /*            timeout for sn answer */
     peer_info_t *scan, *scan_tmp; /*            supernode iteration */
 
@@ -1270,20 +1272,38 @@ int main (int argc, char* argv[]) {
         }
 
         // we usually wait for some answer, there however are exceptions when going back to a previous runlevel
-        if(seek_answer) {
+        if(seek_answer && (eee->sock >= 0)) {
             FD_ZERO(&socket_mask);
             FD_SET(eee->sock, &socket_mask);
-            wait_time.tv_sec = BOOTSTRAP_TIMEOUT;
+            // tcp: the non-blocking connect() completes when the socket gets writeable; only then
+            // can the REGISTER_SUPER asking for an IP address be sent (edge_tcp_writeable() does)
+            FD_ZERO(&write_mask);
+            use_write_mask = eee->conf.connect_tcp && ((!eee->tcp_connected) || eee->tcp.tx_len);
+            if(use_write_mask)
+                FD_SET(eee->sock, &write_mask);
+            wait_time.tv_sec = use_write_mask ? 1 : BOOTSTRAP_TIMEOUT;
             wait_time.tv_usec = 0;
 
-            if(select(eee->sock + 1, &socket_mask, NULL, NULL, &wait_time) > 0) {
-                if(FD_ISSET(eee->sock, &socket_mask)) {
+            if(select(eee->sock + 1, &socket_mask, use_write_mask ? &write_mask : NULL, NULL, &wait_time) > 0) {
+                if(use_write_mask && FD_ISSET(eee->sock, &write_mask))
+                    edge_tcp_writeable(eee, time(NULL));
+                if((eee->sock >= 0) && FD_ISSET(eee->sock, &socket_mask)) {
 
                     fetch_and_eventually_process_data (eee, eee->sock,
                                                        pktbuf, &expected, &position,
                                                        now);
                 }
             }
+            // tcp: connection refused or reset: close it like the main loop does, otherwise the
+            // dead socket stays readable and this loop spins; the runlevel 3 timeout connects again
+            if(eee->conf.connect_tcp && eee->tcp_failed) {
+                traceEvent(TRACE_WARNING, "tcp connection to supernode [%s] failed, retrying",
+                                          eee->curr_sn->ip_addr);
+                supernode_disconnect(eee);
+            }
+        } else if(seek_answer) {
+            // tcp connection closed: wait for the runlevel 3 timeout instead of spinning
+            sleep(1);
         }
         seek_answer = 1;
 
@@ -1309,6 +1329,8 @@ int main (int argc, char* argv[]) {
     if(eee->tuntap_priv_conf.daemon) {
         setUseSyslog(1); /* traceEvent output now goes to syslog. */
         daemonize();
+        // only this thread made it into the daemon, start the others again
+        edge_restart_threads_after_fork(eee);
     }
 
 #ifdef HAVE_LIBCAP

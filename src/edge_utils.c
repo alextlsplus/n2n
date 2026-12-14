@@ -3298,8 +3298,9 @@ static void edge_tcp_check (n2n_edge_t *eee, time_t now) {
 
 
 /* tcp: socket became writeable: connect() completed (successfully or not) or room
- * for the rest of a partially sent packet */
-static void edge_tcp_writeable (n2n_edge_t *eee, time_t now) {
+ * for the rest of a partially sent packet; also used by the edge's bootstrap (edge.c),
+ * which waits for the REGISTER_SUPER_ACK that hands out the IP address */
+void edge_tcp_writeable (n2n_edge_t *eee, time_t now) {
 
     int err = 0, rc;
     socklen_t err_len = sizeof(err);
@@ -3326,6 +3327,34 @@ static void edge_tcp_writeable (n2n_edge_t *eee, time_t now) {
         err = n2n_sock_last_error();
         traceEvent(TRACE_WARNING, "tcp send to supernode failed (%d) %s", err, n2n_sock_strerror(err));
         eee->tcp_failed = 1;
+    }
+}
+
+
+/* fork() (daemon mode) keeps only the calling thread: the resolver and router port mapping threads
+ * started by edge_init() are gone in the child. Start them again there. The parent's parameter
+ * blocks are left alone (their locks may have been held by the vanished threads): a small one-time
+ * leak. */
+void edge_restart_threads_after_fork (n2n_edge_t *eee) {
+
+    struct sockaddr_in bound;
+    socklen_t bound_len = sizeof(bound);
+
+#ifdef HAVE_PTHREAD
+    if(eee->resolve_parameter) {
+        eee->resolve_parameter = NULL;
+        if(resolve_create_thread(&(eee->resolve_parameter), eee->conf.supernodes) == 0)
+            traceEvent(TRACE_NORMAL, "resolver thread restarted in the daemon");
+    }
+#endif
+
+    if(eee->port_fwd) {
+        eee->port_fwd = n2n_port_fwd_start();
+        if(eee->port_fwd) {
+            traceEvent(TRACE_NORMAL, "router port mapping thread restarted in the daemon");
+            if((eee->sock >= 0) && (getsockname(eee->sock, (struct sockaddr*)&bound, &bound_len) == 0))
+                n2n_port_fwd_set_port(eee->port_fwd, ntohs(bound.sin_port));
+        }
     }
 }
 
