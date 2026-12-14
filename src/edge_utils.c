@@ -1374,7 +1374,10 @@ static void check_supernode_alive (n2n_edge_t *eee) {
             eee->sn_probe_ms = 0;
         }
     }
-    if(eee->idle)
+    // idle: quiet, except once a re-registration needs a retry: then the PINGs go on as usual
+    // (a PONG keeps the edge with that supernode), so that a lost REGISTER_SUPER or two on a
+    // lossy link do not make the edge leave a supernode that still answers
+    if(eee->idle && !(eee->sn_wait && (eee->sup_attempts + 1 < N2N_EDGE_SUP_ATTEMPTS)))
         return;
 
     quiet = ms - eee->sn_answer_ms;

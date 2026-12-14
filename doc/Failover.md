@@ -34,7 +34,9 @@ and the supernode are the same, so it works with any 3.0 supernode.
   every 2 s keeps the radio from sleeping. Broadcast and multicast frames
   (ARP requests, mDNS, IPv6 neighbour discovery) do not count, since the
   operating system sends them on its own. While idle, a dead supernode is
-  noticed by the regular re-registration (every 20 s) instead. The first frame
+  noticed by the regular re-registration (every 20 s) instead; once that
+  re-registration needs a retry, the PINGs run as usual, so that a few lost
+  packets do not make the edge leave a supernode that still answers. The first frame
   after the quiet time PINGs the supernode at once, so one that died meanwhile
   is left about 4 s later. The log shows `supernode liveness PINGs paused` and
   `resumed`.
