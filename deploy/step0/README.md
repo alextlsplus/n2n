@@ -8,6 +8,8 @@
 
 只用 n2n 3.0 已有的功能（supernode 联邦、edge 多 supernode 切换、用户名密码认证），不改一行代码。
 
+部署本身不需要改代码，supernode 用哪个版本都行。edge 建议用 PR #1 合并之后的 `tcp-improve`：换端口从几十秒缩短到 4 到 6 秒（见第 5 节），另外还会向路由器申请端口映射、直连断开时几秒内改走中转。目前还没有包含这些改动的 Release，要么从源码编译，要么等推送下一个 `v*` 标签后自动发布的 Release。
+
 ## 1. 架构
 
 ```
@@ -158,9 +160,9 @@ journalctl -u 'n2n-supernode@*' -f
 
 ## 5. 换端口的实际效果
 
-切换时间取决于 edge 的版本。下面是在网络命名空间里实测的结果：两个 supernode 进程组成联邦（与本方案相同，一个端口一个进程），edge 的流量经 supernode 中转，让 edge 正在用的那个进程停机，或只对这台 edge 封掉它的端口。测试脚本见 `scripts/failover-tests`（在 `claude/sn-failover-17972238321780` 分支上）。
+切换时间取决于 edge 的版本。下面是在网络命名空间里实测的结果：两个 supernode 进程组成联邦（与本方案相同，一个端口一个进程），edge 的流量经 supernode 中转，让 edge 正在用的那个进程停机，或只对这台 edge 封掉它的端口。测试脚本见 [`scripts/failover-tests`](../../scripts/failover-tests)。
 
-**用包含第 2 步改动的 edge（推荐）**：edge 在 supernode 2 秒没应答时开始 PING，6 秒没应答就换下一个。
+**用当前 `tcp-improve` 的 edge（推荐，PR #1 合并后的版本，包含 supernode 秒级切换）**：edge 在 supernode 2 秒没应答时开始 PING，6 秒没应答就换下一个。
 
 | 场景 | 换到另一个 supernode | 中转流量最长中断 |
 | --- | --- | --- |
@@ -171,10 +173,10 @@ journalctl -u 'n2n-supernode@*' -f
 
 数据来自 3 轮测试。另外在 edge 的线路上加 10% 随机丢包运行 90 秒，edge 一次都没有误判 supernode 失效。只需要更新 edge，supernode 不用换。
 
-**用旧版 edge（`tcp-improve` 分支，不含第 2 步）**：
+**用旧版 edge（PR #1 合并之前的 `tcp-improve`，以及原版 n2n 3.0）**：
 
 - TCP 模式：换走用了 10 到 18 秒，中转流量中断 10 到 26 秒。
-- UDP 模式：结果没有规律。上游选择 supernode 的排序函数有 bug（第 2 步已修复），edge 判定当前 supernode 失效后可能又选回它，测试中有一次 90 秒内一直没恢复；另一次 edge 恰好因为定期的负载比较先换走了，没有中断。**不要依赖旧版 edge 的 UDP 切换。**
+- UDP 模式：结果没有规律。上游选择 supernode 的排序函数有 bug（PR #1 已修复），edge 判定当前 supernode 失效后可能又选回它，测试中有一次 90 秒内一直没恢复；另一次 edge 恰好因为定期的负载比较先换走了，没有中断。**不要依赖旧版 edge 的 UDP 切换。**
 
 在你自己的网络里，上线前仍建议按下面的方法实测一次。
 
