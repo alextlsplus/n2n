@@ -156,12 +156,27 @@ journalctl -u 'n2n-supernode@*' -f
 
 在两台设备上互相 ping 虚拟 IP。UDP 模式下，edge 日志或管理端口里能看到对端从经 supernode 中转变为 P2P。
 
-## 5. 换端口的实际效果（必须实测）
+## 5. 换端口的实际效果
 
-这是**按代码推算的，我没有实测过**。上线前请按下面的方法测一次。
+切换时间取决于 edge 的版本。下面是在网络命名空间里实测的结果：两个 supernode 进程组成联邦（与本方案相同，一个端口一个进程），edge 的流量经 supernode 中转，让 edge 正在用的那个进程停机，或只对这台 edge 封掉它的端口。测试脚本见 `scripts/failover-tests`（在 `claude/sn-failover-17972238321780` 分支上）。
 
-- **UDP 模式**：edge 发现当前 supernode 不回应后，每 2 秒重试注册一次（默认注册间隔 20 秒的十分之一），连续 3 次失败就换到列表中下一个 supernode（`N2N_EDGE_SUP_ATTEMPTS`）。如果端口是在使用中途被封的，还要等到下一次定期注册才会发现，所以估计**约 10 到 30 秒**换走。n3 在这方面是几秒，这是第 0 步与 n3 最大的差距之一。
-- **TCP 模式（`-S2`）**：连接断开时 fork 会立即重连，配置了多个 `-l` 时依次尝试下一个。连接被静默丢弃（不发 RST）时，要靠 TCP keepalive 发现：空闲 30 秒后开始探测，3 次探测每次间隔 10 秒，**最长约 60 秒**。
+**用包含第 2 步改动的 edge（推荐）**：edge 在 supernode 2 秒没应答时开始 PING，6 秒没应答就换下一个。
+
+| 场景 | 换到另一个 supernode | 中转流量最长中断 |
+| --- | --- | --- |
+| UDP 模式，进程停机 | 4.6 到 5.6 秒 | 4.7 到 5.9 秒 |
+| UDP 模式，端口被封 | 4.3 到 5.0 秒 | 4.3 到 5.3 秒 |
+| TCP 模式（`-S2`），进程停机 | 4.3 到 4.5 秒 | 4.7 秒左右 |
+| TCP 模式，端口被封 | 4.4 到 4.5 秒 | 4.5 到 4.7 秒 |
+
+数据来自 3 轮测试。另外在 edge 的线路上加 10% 随机丢包运行 90 秒，edge 一次都没有误判 supernode 失效。只需要更新 edge，supernode 不用换。
+
+**用旧版 edge（`tcp-improve` 分支，不含第 2 步）**：
+
+- TCP 模式：换走用了 10 到 18 秒，中转流量中断 10 到 26 秒。
+- UDP 模式：结果没有规律。上游选择 supernode 的排序函数有 bug（第 2 步已修复），edge 判定当前 supernode 失效后可能又选回它，测试中有一次 90 秒内一直没恢复；另一次 edge 恰好因为定期的负载比较先换走了，没有中断。**不要依赖旧版 edge 的 UDP 切换。**
+
+在你自己的网络里，上线前仍建议按下面的方法实测一次。
 
 **测试方法**（模拟某个端口被封）：
 
@@ -169,7 +184,7 @@ journalctl -u 'n2n-supernode@*' -f
 sudo iptables -I INPUT -p udp --dport 443 -j DROP
 ```
 
-观察 edge 日志里出现 `supernode not responding, now trying [...]`，以及两台设备之间的 ping 恢复所需的时间。测完删除规则：
+观察 edge 日志：新版会先出现 `supernode [...] has not answered for 6 s, moving on`，然后是 `supernode not responding, now trying [...]`；同时看两台设备之间的 ping 恢复所需的时间。测完删除规则：
 
 ```bash
 sudo iptables -D INPUT -p udp --dport 443 -j DROP
