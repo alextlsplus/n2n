@@ -34,6 +34,7 @@ MAX_SWITCH=9         # seconds, edge A registered with the other supernode
 MAX_OUTAGE=10        # seconds, longest pause of the relayed ping
 GIVE_UP=90           # seconds before a measurement is abandoned
 LOSS_SECS=90
+LOSS_PCT=${LOSS_PCT:-10}   # random loss on edge A's link in the loss tests
 IDLE_SECS=30         # idle measurement
 IDLE_MAX_PACKETS=8   # UDP packets to the supernodes in IDLE_SECS while idle
 FAILS=0
@@ -204,13 +205,13 @@ scenario () { # mode(udp|tcp) failure(stop|block)
 loss_test () { # <proto: udp | tcp>
   local proto=$1 name="$1-loss" start_sn cur moves=0 last giveups end mode
   [ "$proto" = tcp ] && mode=-S2 || mode=-S1
-  say "$proto ($mode), 10% random loss on edge A's link for ${LOSS_SECS} s: no giving up on the supernode"
+  say "$proto ($mode), ${LOSS_PCT}% random loss on edge A's link for ${LOSS_SECS} s: no giving up on the supernode"
   start_supernodes "$name"
   start_edges "$name" "$mode"
   start_sn=$(wait_ready)
   sleep 3
-  ip netns exec fo-a nft add rule inet fotest input  "$proto" sport '{ 7701, 7702 }' numgen random mod 10 0 drop
-  ip netns exec fo-a nft add rule inet fotest output "$proto" dport '{ 7701, 7702 }' numgen random mod 10 0 drop
+  ip netns exec fo-a nft add rule inet fotest input  "$proto" sport '{ 7701, 7702 }' numgen random mod 100 lt "$LOSS_PCT" drop
+  ip netns exec fo-a nft add rule inet fotest output "$proto" dport '{ 7701, 7702 }' numgen random mod 100 lt "$LOSS_PCT" drop
   last=$start_sn
   # by the clock: each look at the edge takes time too
   end=$(( $(date +%s) + LOSS_SECS ))
@@ -223,7 +224,7 @@ loss_test () { # <proto: udp | tcp>
   ip netns exec fo-a nft flush chain inet fotest output
   giveups=$(grep -c -E 'has not answered|not responding|timed out|failed, retrying' "$LOG/edge-a-$name.log")
   echo "     gave up on a supernode: $giveups times; moves between supernodes: $moves"
-  SUMMARY="$SUMMARY$(printf '%-12s gave up %d times, moved %d times in %d s with 10%% loss' "$name" "$giveups" "$moves" "$LOSS_SECS")\n"
+  SUMMARY="$SUMMARY$(printf '%-12s gave up %d times, moved %d times in %d s with %d%% loss' "$name" "$giveups" "$moves" "$LOSS_SECS" "$LOSS_PCT")\n"
   if [ "$MEASURE_ONLY" != 1 ]; then
     if [ "$giveups" -eq 0 ]; then pass "$name: never gave up on a working supernode"; else fail "$name: gave up $giveups times"; fi
   fi
