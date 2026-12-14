@@ -200,16 +200,19 @@ void reset_sup_attempts (n2n_edge_t *eee) {
 }
 
 
-/* milliseconds of a steady clock if there is one, for the supernode liveness timers */
+/* milliseconds of a steady clock if there is one, for the supernode liveness timers; a
+ * monotonic clock starts near zero at boot: the offset keeps 'ms - some_interval' from
+ * wrapping around in the first seconds */
+#define EDGE_MS_OFFSET 3600000ULL
 static uint64_t edge_ms (void) {
 
 #if defined(WIN32)
-    return (uint64_t)GetTickCount64();
+    return (uint64_t)GetTickCount64() + EDGE_MS_OFFSET;
 #elif defined(CLOCK_MONOTONIC)
     struct timespec ts;
 
     if(clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
-        return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+        return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000 + EDGE_MS_OFFSET;
     return (uint64_t)time(NULL) * 1000;
 #else
     struct timeval tv;
@@ -1560,10 +1563,19 @@ static int sort_supernodes (n2n_edge_t *eee, time_t now) {
     if(now - eee->last_sweep > SWEEP_TIME) {
         // this routine gets periodically called
 
-        if(!eee->sn_wait) {
-            // sort supernodes in ascending order of their selection_criterion fields
-            sn_selection_sort(&(eee->conf.supernodes));
+        if(eee->sn_wait) {
+            // registration (or a switch to another supernode) under way: leave the order and the
+            // marks of supernodes that just failed alone, otherwise the next switch could go back
+            // to one of them; only ping
+            if(!eee->conf.connect_tcp)
+                send_query_peer(eee, null_mac);
+            eee->last_sweep = now;
+            eee->sn_pong = 0;
+            return 0;
         }
+
+        // sort supernodes in ascending order of their selection_criterion fields
+        sn_selection_sort(&(eee->conf.supernodes));
 
         if(eee->curr_sn != eee->conf.supernodes) {
             // we have not been connected to the best/top one

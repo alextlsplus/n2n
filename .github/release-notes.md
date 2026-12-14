@@ -18,6 +18,9 @@
 - 修复 TCP 模式不带 `-a`（由 supernode 分配 IP）时 edge 启动卡住的问题。
 - 修复后台模式（不加 `-f`）下端口映射和域名解析线程丢失的问题。
 - 修复 3 个以上 supernode 组成联邦时，edge 换 supernode 后其他 edge 约 3 分钟连不上它的问题。
+- 修复 TCP 模式端口被拒绝时 edge 启动阶段 CPU 空转的问题。
+- 所有 supernode 都连不上一阵后，edge 在 1 到 2 秒内找到恢复的那个（原来约 20 秒）。
+- Windows 版 supernode 最多可接受约 1000 个 TCP 连接（原来约 55 个）。
 - Windows 支持 TCP 模式。
 - supernode：慢速 edge 不再拖慢整体；修复释放后使用；自动清理空连接和畸形连接。
 - 修复多处崩溃隐患、格式串错误和资源泄漏。
