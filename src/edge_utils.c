@@ -196,7 +196,28 @@ static int is_ip6_discovery (const void * buf, size_t bufsize) {
 // reset number of supernode connection attempts: try only once for already more realiable tcp connections
 void reset_sup_attempts (n2n_edge_t *eee) {
 
-    eee->sup_attempts = (eee->conf.connect_tcp) ? 1 : N2N_EDGE_SUP_ATTEMPTS;
+    eee->sup_attempts = N2N_EDGE_SUP_ATTEMPTS;
+}
+
+
+/* milliseconds of a steady clock if there is one, for the supernode liveness timers */
+static uint64_t edge_ms (void) {
+
+#if defined(WIN32)
+    return (uint64_t)GetTickCount64();
+#elif defined(CLOCK_MONOTONIC)
+    struct timespec ts;
+
+    if(clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+    return (uint64_t)time(NULL) * 1000;
+#else
+    struct timeval tv;
+
+    gettimeofday(&tv, NULL);
+
+    return (uint64_t)tv.tv_sec * 1000 + (uint64_t)tv.tv_usec / 1000;
+#endif
 }
 
 
@@ -1178,6 +1199,95 @@ static void check_join_multicast_group (n2n_edge_t *eee) {
 /* ************************************** */
 
 /** Send a QUERY_PEER packet to the current supernode. */
+/* PING (QUERY_PEER with null target) to the current supernode only, which answers with a PONG
+ * itself: tells whether it is still there */
+static void send_ping_curr_sn (n2n_edge_t *eee) {
+
+    uint8_t pktbuf[N2N_PKT_BUF_SIZE];
+    size_t idx;
+    n2n_common_t cmn = {0};
+    n2n_QUERY_PEER_t query = {0};
+
+    cmn.ttl = N2N_DEFAULT_TTL;
+    cmn.pc = n2n_query_peer;
+    cmn.flags = 0;
+    memcpy(cmn.community, eee->conf.community_name, N2N_COMMUNITY_SIZE);
+
+    idx = 0;
+    encode_mac(query.srcMac, &idx, eee->device.mac_addr);
+
+    idx = 0;
+    encode_mac(query.targetMac, &idx, null_mac);
+
+    idx = 0;
+    encode_QUERY_PEER(pktbuf, &idx, &cmn, &query);
+
+    if(eee->conf.header_encryption == HEADER_ENCRYPTION_ENABLED)
+        packet_header_encrypt(pktbuf, idx, idx,
+                              eee->conf.header_encryption_ctx_dynamic, eee->conf.header_iv_ctx_dynamic,
+                              time_stamp());
+
+    traceEvent(TRACE_DEBUG, "send PING to current supernode [%s]", supernode_ip(eee));
+
+    sendto_sock(eee, pktbuf, idx, &(eee->curr_sn->sock));
+}
+
+
+/* Supernode liveness: once the current supernode has not answered (REGISTER_SUPER_ACK, PONG) for
+ * N2N_EDGE_SN_PROBE_MS, PING it; if it stays silent for N2N_EDGE_SN_DEAD_MS while registered, move
+ * on to the next supernode right away instead of waiting for the next re-registration. A stopped
+ * supernode, a blocked port or a broken path all look the same here. While (re-)registering, the
+ * PINGs keep going and an answer keeps the edge with that supernode (see the PONG handling); the
+ * unanswered REGISTER_SUPERs decide in update_supernode_reg(). */
+static void check_supernode_alive (n2n_edge_t *eee) {
+
+    uint64_t ms, quiet;
+
+    if(!eee->curr_sn)
+        return;
+
+    ms = edge_ms();
+
+    // tcp: nothing to ask before the connection is up; start counting once it is
+    if(eee->conf.connect_tcp && ((eee->sock < 0) || !eee->tcp_connected)) {
+        eee->sn_answer_peer = NULL;
+        return;
+    }
+
+    if((eee->sn_answer_peer != eee->curr_sn) || (ms < eee->sn_answer_ms) /* clock set back */) {
+        // another supernode (or just connected): start counting from now
+        eee->sn_answer_peer = eee->curr_sn;
+        eee->sn_answer_ms = ms;
+        eee->sn_probe_ms = 0;
+        return;
+    }
+
+    quiet = ms - eee->sn_answer_ms;
+
+    if((!eee->sn_wait) && (quiet >= N2N_EDGE_SN_DEAD_MS)) {
+        traceEvent(TRACE_WARNING, "supernode [%s] has not answered for %u s, moving on",
+                   supernode_ip(eee), (unsigned int)(quiet / 1000));
+        // make update_supernode_reg() switch to the next supernode now
+        if(eee->conf.connect_tcp)
+            eee->tcp_failed = 1; /* edge_tcp_check() closes the connection */
+        eee->sn_wait = 1;
+        eee->sup_attempts = 0;
+        eee->last_register_req = 0;
+        eee->sn_reg_sent_ms = 0;
+        eee->sn_answer_peer = NULL;
+        return;
+    }
+
+    if((quiet >= N2N_EDGE_SN_PROBE_MS) && (ms >= eee->sn_probe_ms + N2N_EDGE_SN_PROBE_EVERY_MS)) {
+        send_ping_curr_sn(eee);
+        // already missed an answer: two at a time, so random loss does not look like a dead supernode
+        if(quiet >= N2N_EDGE_SN_PROBE_MS + N2N_EDGE_SN_PROBE_EVERY_MS)
+            send_ping_curr_sn(eee);
+        eee->sn_probe_ms = ms;
+    }
+}
+
+
 void send_query_peer (n2n_edge_t * eee,
                       const n2n_mac_t dst_mac) {
 
@@ -1268,6 +1378,8 @@ void send_register_super (n2n_edge_t *eee) {
     n2n_common_t cmn;
     n2n_REGISTER_SUPER_t reg;
     n2n_sock_str_t sockbuf;
+
+    eee->sn_reg_sent_ms = edge_ms();
 
     memset(&cmn, 0, sizeof(cmn));
     memset(&reg, 0, sizeof(reg));
@@ -1553,7 +1665,11 @@ void update_supernode_reg (n2n_edge_t * eee, time_t now) {
     int cnt = 0;
     int off = 0;
 
-    if((eee->sn_wait && (now > (eee->last_register_req + (eee->conf.register_interval / 10))))
+    // tcp: while connect() is pending, edge_tcp_check() watches the time (N2N_TCP_CONNECT_TIMEOUT)
+    if(eee->conf.connect_tcp && (eee->sock >= 0) && !eee->tcp_connected)
+        return;
+
+    if((eee->sn_wait && (edge_ms() >= (eee->sn_reg_sent_ms + N2N_EDGE_SN_RETRY_MS)))
      ||(eee->sn_wait == 2)) /* immediately re-register in case of RE_REGISTER_SUPER */ {
         /* fall through */
         traceEvent(TRACE_DEBUG, "update_supernode_reg: doing fast retry.");
@@ -2761,6 +2877,8 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr_in *sender_sock, const 
 
                 eee->sn_wait = 0;
                 reset_sup_attempts(eee); /* refresh because we got a response */
+                eee->sn_answer_peer = eee->curr_sn;
+                eee->sn_answer_ms = edge_ms();
 
                 // update last_sup only on 'real' REGISTER_SUPER_ACKs, not on bootstrap ones (own MAC address
                 // still null_mac) this allows reliable in/out PACKET drop if not really registered with a supernode yet
@@ -2863,6 +2981,13 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr_in *sender_sock, const 
                     scan = add_sn_to_list_by_mac_or_sock(&(eee->conf.supernodes), &sender, pi.srcMac, &skip_add);
                     if(scan != NULL) {
                         eee->sn_pong = 1;
+                        if(scan == eee->curr_sn) {
+                            // the current supernode is there: keep trying to register with it
+                            eee->sn_answer_peer = scan;
+                            eee->sn_answer_ms = edge_ms();
+                            if(eee->sn_wait == 1)
+                                reset_sup_attempts(eee);
+                        }
                         scan->last_seen = now;
                         scan->uptime = pi.uptime;
                         memcpy(scan->version, pi.version, sizeof(n2n_version_t));
@@ -3171,10 +3296,10 @@ int run_edge_loop (n2n_edge_t *eee) {
         max_sock = max(max_sock, eee->device.fd);
 #endif
 
-        wait_time.tv_sec = (eee->sn_wait) ? (SOCKET_TIMEOUT_INTERVAL_SECS / 10 + 1) : (SOCKET_TIMEOUT_INTERVAL_SECS);
-        if(eee->conf.connect_tcp && (eee->sock >= 0) && (!eee->tcp_connected))
-            wait_time.tv_sec = 1; /* to notice connect() timeouts in time */
-        wait_time.tv_usec = 0;
+        // short, so the supernode liveness timers, registration retries and connect() timeouts
+        // are looked at in time
+        wait_time.tv_sec = 0;
+        wait_time.tv_usec = 500000;
         rc = select(max_sock + 1, &socket_mask, use_write_mask ? &write_mask : NULL, NULL, &wait_time);
         now = time(NULL);
 
@@ -3230,6 +3355,7 @@ int run_edge_loop (n2n_edge_t *eee) {
         }
 
         // finished processing select data
+        check_supernode_alive(eee);
         update_supernode_reg(eee, now);
 
         numPurged = 0;

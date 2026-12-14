@@ -1,6 +1,6 @@
 ---
 # Build and test n2n (tcp-improve) for Linux and Windows.
-# - every push / pull request: build, unit tests, TCP mode and router port
+# - every push / pull request: build, unit tests, TCP mode, supernode failover and router port
 #   mapping functional tests
 # - tag "v*" pushed: additionally publish a GitHub release with the binaries
 name: Build
@@ -120,6 +120,34 @@ jobs:
           name: portmap-test-logs
           path: ${{ runner.temp }}/portmap-logs
 
+  failover-tests:
+    name: Supernode failover functional tests
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-test-binaries
+          path: bin
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nftables iproute2 iputils-ping python3
+          chmod +x bin/edge bin/supernode
+
+      - name: Run functional tests (stopped or blocked supernode, UDP and TCP, random loss)
+        run: sudo TESTLOG_DIR="$RUNNER_TEMP/failover-logs" bash scripts/failover-tests/run.sh bin
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: failover-test-logs
+          path: ${{ runner.temp }}/failover-logs
+
   windows:
     name: Windows x64 build (MinGW cross-compile)
     runs-on: ubuntu-24.04
@@ -170,7 +198,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, tcp-tests, portmap-tests, windows]
+    needs: [linux, tcp-tests, portmap-tests, failover-tests, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

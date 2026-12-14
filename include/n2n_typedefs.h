@@ -746,6 +746,10 @@ struct n2n_edge {
 
     /* Timers */
     time_t                           last_register_req;                  /**< Check if time to re-register with super*/
+    uint64_t                         sn_reg_sent_ms;                     /**< When the last REGISTER_SUPER was sent (ms) */
+    uint64_t                         sn_answer_ms;                       /**< Last answer (ACK, PONG) from curr_sn (ms) */
+    uint64_t                         sn_probe_ms;                        /**< Last liveness PING to curr_sn (ms) */
+    struct peer_info                 *sn_answer_peer;                    /**< The supernode sn_answer_ms refers to */
     time_t                           last_p2p;                           /**< Last time p2p traffic was received. */
     time_t                           last_sup;                           /**< Last time a packet arrived from supernode. */
     time_t                           last_sweep;                         /**< Last time a sweep was performed. */
