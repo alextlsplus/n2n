@@ -41,12 +41,19 @@ blocked for edge A only (packets dropped). Measured: time until edge A is
 registered with the other supernode, and the longest pause of a ping relayed
 from edge A to edge B (5 per second).
 
-| scenario | before: switch / pause | after: switch / pause |
-| --- | --- | --- |
-| UDP, supernode stopped | did not recover within 90 s | 5.2 s / 5.5 s |
-| UDP, port blocked | (see below) | 5.0 s / 5.3 s |
-| TCP, supernode stopped | 18.0 s / 26.5 s | 4.3 s / 4.7 s |
-| TCP, port blocked | 17.4 s / 18.4 s | 4.5 s / 4.5 s |
+Three runs of the new edge (ranges), and the edge before this change:
+
+| scenario | before | after: switch | after: longest pause |
+| --- | --- | --- | --- |
+| UDP, supernode stopped | unreliable, see below | 4.6 to 5.6 s | 4.7 to 5.9 s |
+| UDP, port blocked | unreliable, see below | 4.3 to 5.0 s | 4.3 to 5.3 s |
+| TCP, supernode stopped | 10.7 to 18.0 s, pause 14 to 27 s | 4.3 to 4.5 s | 4.7 s |
+| TCP, port blocked | 10.4 to 17.4 s, pause 10 to 18 s | 4.4 to 4.5 s | 4.5 to 4.7 s |
+
+Before, in UDP mode, it depended on chance: because of the sort bug the edge
+could choose the failed supernode again and once did not recover within 90 s,
+while in another run its periodic load comparison happened to move it away
+just in time, with no pause at all.
 
 The switch takes 6 s after the last answer, so 4 to 6 s after the failure,
 plus registering with the next supernode (a round trip). With 10% random loss
