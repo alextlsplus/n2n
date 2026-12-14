@@ -93,13 +93,13 @@ tap_ip () { # log file -> address the edge configured
 
 # ---------------------------------------------------------------------------
 test_tcp_auto_ip () {
-  local i ipa ipb
+  local _ ipa ipb
   say "TCP mode (-S2) without -a: address from the supernode"
   bg sn-tcp fo-sn "$BIN/supernode" -p 7701 -f
   sleep 1
   bg edge-a-tcp fo-a "$BIN/edge" -c regnet -k regsecret -I reg-a -l 10.98.0.1:7701 -S2 -f
   bg edge-b-tcp fo-b "$BIN/edge" -c regnet -k regsecret -I reg-b -l 10.98.0.1:7701 -S2 -f
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     ipa=$(tap_ip "$LOG/edge-a-tcp.log"); ipb=$(tap_ip "$LOG/edge-b-tcp.log")
     [ -n "$ipa" ] && [ -n "$ipb" ] && break
     sleep 0.5
@@ -143,7 +143,7 @@ test_tcp_refused () {
 
 # ---------------------------------------------------------------------------
 test_daemon () {
-  local i pid fg_threads d_threads
+  local _ pid fg_threads d_threads
   say "daemon mode keeps the resolver and port mapping threads"
   bg sn-daemon fo-sn "$BIN/supernode" -p 7701 -f
   sleep 1
@@ -158,7 +158,7 @@ test_daemon () {
   # daemon (no -f): the parent exits, find the daemon
   ip netns exec fo-a "$BIN/edge" -c regnet -k regsecret -a 10.97.0.1 -l 10.98.0.1:7701 >"$LOG/edge-daemon.log" 2>&1
   pid=""
-  for i in $(seq 1 20); do
+  for _ in $(seq 1 20); do
     pid=$(pgrep -f "$BIN/edge -c regnet" | head -n 1)
     [ -n "$pid" ] && break
     sleep 0.5
@@ -177,7 +177,7 @@ test_daemon () {
   fi
   if ip netns exec fo-a ping -c 2 -W 2 10.97.0.1 >/dev/null 2>&1; then :; fi
   kill "$pid"
-  for i in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  for _ in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
   if kill -0 "$pid" 2>/dev/null; then
     fail "daemon: still running 5 s after SIGTERM"
     kill -9 "$pid"
@@ -189,7 +189,7 @@ test_daemon () {
 
 # ---------------------------------------------------------------------------
 test_federation () {
-  local p q o i b gap t_move
+  local p q o _ b gap t_move
   say "three federated supernodes: A reaches B soon after B moved"
   for p in 7701 7702 7703; do
     o=""
@@ -203,7 +203,7 @@ test_federation () {
   only_sn fo-b 7701
   bg edge-a-fed fo-a "$BIN/edge" -c regnet -k regsecret -a 10.97.0.1 -l 10.98.0.1:7703 -S1 -f
   bg edge-b-fed fo-b "$BIN/edge" -c regnet -k regsecret -a 10.97.0.2 -l 10.98.0.1:7701 -l 10.98.0.1:7702 -S1 -f
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     [ "$(ip netns exec fo-b python3 "$CURSN")" = 7701 ] && \
       ip netns exec fo-a ping -c 1 -W 1 10.97.0.2 >/dev/null 2>&1 && break
     sleep 1
@@ -221,7 +221,7 @@ test_federation () {
   t_move=$(date +%s.%N)
   # now B may only use 7702
   only_sn fo-b 7702
-  for i in $(seq 1 90); do
+  for _ in $(seq 1 90); do
     b=$(ip netns exec fo-b python3 "$CURSN")
     [ "$b" = 7702 ] && \
       [ "$(awk -v t0="$t_move" -F'[][]' '/bytes from/ { if ($2 + 0 > t0 + 1) n++ } END { print n + 0 }' "$LOG/ping-fed.log")" -ge 10 ] && break
@@ -246,7 +246,7 @@ test_federation () {
 
 # ---------------------------------------------------------------------------
 test_rotation () {
-  local p q o i t0 t1 secs
+  local p q o _ t0 t1 secs
   say "all supernodes unreachable, then only 7702 back: the edge finds it"
   for p in 7701 7702 7703; do
     o=""
@@ -257,7 +257,7 @@ test_rotation () {
   sleep 2
   bg edge-a-rot fo-a "$BIN/edge" -c regnet -k regsecret -a 10.97.0.1 \
      -l 10.98.0.1:7701 -l 10.98.0.1:7702 -l 10.98.0.1:7703 -S1 -f
-  for i in $(seq 1 20); do
+  for _ in $(seq 1 20); do
     [ "$(ip netns exec fo-a python3 "$CURSN")" != none ] && break
     sleep 1
   done
@@ -267,7 +267,7 @@ test_rotation () {
   sleep "$ROT_DOWN"
   only_sn fo-a 7702
   t0=$(date +%s.%N)
-  for i in $(seq 1 120); do
+  for _ in $(seq 1 120); do
     [ "$(ip netns exec fo-a python3 "$CURSN")" = 7702 ] && break
     sleep 0.5
   done

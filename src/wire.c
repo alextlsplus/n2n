@@ -119,7 +119,9 @@ int encode_uint64 (uint8_t * base,
                    size_t * idx,
                    const uint64_t v) {
 
-    *(uint64_t*)(base + *idx) = htobe64(v);
+    uint64_t be = htobe64(v);
+
+    memcpy(base + *idx, &be, sizeof(be));  /* need not be aligned */
     *idx += 8;
 
     return 8;
@@ -134,7 +136,8 @@ int decode_uint64 (uint64_t * out,
         return 0;
     }
 
-    *out  = be64toh(*(uint64_t*)base + *idx);
+    memcpy(out, base + *idx, sizeof(*out));  /* (was: value + idx instead of address + idx) */
+    *out  = be64toh(*out);
     *idx += 8;
     *rem -= 8;
 

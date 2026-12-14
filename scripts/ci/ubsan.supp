@@ -1,0 +1,2 @@
+# third-party LZO reads unaligned words on purpose (fast on x86, guarded on other cpus)
+alignment:minilzo.c

@@ -22,7 +22,24 @@
 // https://github.com/nsacyber/simon-speck-supercop/blob/master/crypto_stream/speck128256ctr/
 
 
+#include <string.h>    // memcpy()
 #include "speck.h"
+
+
+/* 64-bit words of byte buffers that may not be aligned (packets, keys): memcpy() is turned into a
+ * plain load/store where the cpu allows it, and avoids faults or slow trap handling where it does not */
+static inline uint64_t ld64 (const void *p, size_t i) {
+
+    uint64_t v;
+
+    memcpy(&v, (const uint8_t*)p + 8 * i, sizeof(v));
+    return v;
+}
+
+static inline void st64 (void *p, size_t i, uint64_t v) {
+
+    memcpy((uint8_t*)p + 8 * i, &v, sizeof(v));
+}
 
 
 #if defined (__AVX512F__)  // AVX512 support ----------------------------------------------------------------------
@@ -91,7 +108,7 @@
     if(numbytes == 16) {                                                                  \
         x[0] = nonce[1]; y[0] = nonce[0]; nonce[0]++;                                     \
         Encrypt_##keysize(x, y, ctx->key, 1);                                             \
-        ((u64 *)out)[1] = x[0]; ((u64 *)out)[0] = y[0];                                   \
+        st64(out, 1, x[0]); st64(out, 0, y[0]);                                   \
         return 0;                                                                         \
     }                                                                                     \
                                                                                           \
@@ -99,8 +116,8 @@
         x[0] = nonce[1]; y[0] = nonce[0]; nonce[0]++;                                     \
         x[1] = nonce[1]; y[1] = nonce[0]; nonce[0]++;                                     \
         Encrypt_##keysize(x, y, ctx->key, 2);                                             \
-        ((u64 *)out)[1] = x[0] ^ ((u64 *)in)[1]; ((u64 *)out)[0] = y[0] ^ ((u64 *)in)[0]; \
-        ((u64 *)out)[3] = x[1] ^ ((u64 *)in)[3]; ((u64 *)out)[2] = y[1] ^ ((u64 *)in)[2]; \
+        st64(out, 1, x[0] ^ ld64(in, 1)); st64(out, 0, y[0] ^ ld64(in, 0)); \
+        st64(out, 3, x[1] ^ ld64(in, 3)); st64(out, 2, y[1] ^ ld64(in, 2)); \
         return 0;                                                                         \
     }                                                                                     \
                                                                                           \
@@ -165,14 +182,14 @@ static int internal_speck_ctr(unsigned char *out, const unsigned char *in, unsig
 
     int i;
     u64 nonce[2];
-    unsigned char block[16];
-    u64 * const block64 = (u64 *)block;
+    u64 block64[2];
+    unsigned char * const block = (unsigned char *)block64;
 
     if (!inlen)
         return 0;
 
-    nonce[0] = ((u64 *)n)[0];
-    nonce[1] = ((u64 *)n)[1];
+    nonce[0] = ld64(n, 0);
+    nonce[1] = ld64(n, 1);
 
     while(inlen >= 512) {
         speck_encrypt_xor(out, in, nonce, ctx, 512);
@@ -206,8 +223,8 @@ static int internal_speck_ctr(unsigned char *out, const unsigned char *in, unsig
 
     if(inlen >= 16) {
         speck_encrypt_xor(block, in, nonce, ctx, 16);
-        ((u64 *)out)[0] = block64[0] ^ ((u64 *)in)[0];
-        ((u64 *)out)[1] = block64[1] ^ ((u64 *)in)[1];
+        st64(out, 0, block64[0] ^ ld64(in, 0));
+        st64(out, 1, block64[1] ^ ld64(in, 1));
         in += 16; inlen -= 16; out += 16;
     }
 
@@ -227,7 +244,7 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
     size_t i;
 
     for(i = 0; i < (keysize >> 6); i++)
-        K[i] = ((u64 *)k)[i];
+        K[i] = ld64(k, i);
 
     // 128 bit has only two keys A and B thus replacing both C and D with B then
     if(keysize == 128) {
@@ -320,7 +337,7 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
     if(numbytes == 16) {                                                                  \
         x[0] = nonce[1]; y[0] = nonce[0]; nonce[0]++;                                     \
         Encrypt_##keysize(x, y, ctx->key, 1);                                             \
-        ((u64 *)out)[1] = x[0]; ((u64 *)out)[0] = y[0];                                   \
+        st64(out, 1, x[0]); st64(out, 0, y[0]);                                   \
         return 0;                                                                         \
     }                                                                                     \
                                                                                           \
@@ -328,8 +345,8 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
         x[0] = nonce[1]; y[0] = nonce[0]; nonce[0]++;                                     \
         x[1] = nonce[1]; y[1] = nonce[0]; nonce[0]++;                                     \
         Encrypt_##keysize(x , y, ctx->key, 2);                                            \
-        ((u64 *)out)[1] = x[0] ^ ((u64 *)in)[1]; ((u64 *)out)[0] = y[0] ^ ((u64 *)in)[0]; \
-        ((u64 *)out)[3] = x[1] ^ ((u64 *)in)[3]; ((u64 *)out)[2] = y[1] ^ ((u64 *)in)[2]; \
+        st64(out, 1, x[0] ^ ld64(in, 1)); st64(out, 0, y[0] ^ ld64(in, 0)); \
+        st64(out, 3, x[1] ^ ld64(in, 3)); st64(out, 2, y[1] ^ ld64(in, 2)); \
         return 0;                                                                         \
     }                                                                                     \
                                                                                           \
@@ -383,14 +400,14 @@ static int internal_speck_ctr(unsigned char *out, const unsigned char *in, unsig
 
     int i;
     u64 nonce[2];
-    unsigned char block[16];
-    u64 * const block64 = (u64 *)block;
+    u64 block64[2];
+    unsigned char * const block = (unsigned char *)block64;
 
     if (!inlen)
         return 0;
 
-    nonce[0] = ((u64 *)n)[0];
-    nonce[1] = ((u64 *)n)[1];
+    nonce[0] = ld64(n, 0);
+    nonce[1] = ld64(n, 1);
 
     while(inlen >= 256) {
         speck_encrypt_xor(out, in, nonce, ctx, 256);
@@ -419,8 +436,8 @@ static int internal_speck_ctr(unsigned char *out, const unsigned char *in, unsig
 
     if(inlen >= 16) {
         speck_encrypt_xor(block, in, nonce, ctx, 16);
-        ((u64 *)out)[0] = block64[0] ^ ((u64 *)in)[0];
-        ((u64 *)out)[1] = block64[1] ^ ((u64 *)in)[1];
+        st64(out, 0, block64[0] ^ ld64(in, 0));
+        st64(out, 1, block64[1] ^ ld64(in, 1));
         in += 16; inlen -= 16; out += 16;
     }
 
@@ -440,7 +457,7 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
     size_t i;
 
     for(i = 0; i < (keysize >> 6); i++)
-        K[i] = ((u64 *)k)[i];
+        K[i] = ld64(k, i);
 
     // 128 bit has only two keys A and B thus replacing both C and D with B then
     if(keysize == 128) {
@@ -537,7 +554,7 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
     if(numbytes == 16) {                                   \
         x[0] = nonce[1]; y[0] = nonce[0]; nonce[0]++;      \
         Encrypt_##keysize(x, y, ctx.key, 1);               \
-        ((u64 *)out)[1] = x[0]; ((u64 *)out)[0] = y[0];    \
+        st64(out, 1, x[0]); st64(out, 0, y[0]);    \
         return 0;                                          \
     }                                                      \
                                                            \
@@ -590,14 +607,14 @@ static int internal_speck_ctr (unsigned char *out, const unsigned char *in, unsi
 
     int i;
     u64 nonce[2];
-    unsigned char block[16];
-    u64 * const block64 = (u64 *)block;
+    u64 block64[2];
+    unsigned char * const block = (unsigned char *)block64;
 
     if(!inlen)
         return 0;
 
-    nonce[0] = ((u64 *)n)[0];
-    nonce[1] = ((u64 *)n)[1];
+    nonce[0] = ld64(n, 0);
+    nonce[1] = ld64(n, 1);
 
     while(inlen >= 128) {
         speck_encrypt_xor(out, in, nonce, ctx, 128);
@@ -621,8 +638,8 @@ static int internal_speck_ctr (unsigned char *out, const unsigned char *in, unsi
 
     if(inlen >= 16) {
         speck_encrypt_xor(block, in, nonce, ctx, 16);
-        ((u64 *)out)[0] = block64[0] ^ ((u64 *)in)[0];
-        ((u64 *)out)[1] = block64[1] ^ ((u64 *)in)[1];
+        st64(out, 0, block64[0] ^ ld64(in, 0));
+        st64(out, 1, block64[1] ^ ld64(in, 1));
         in += 16; inlen -= 16; out += 16;
     }
 
@@ -642,7 +659,7 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
     size_t i;
 
     for(i = 0; i < (keysize >> 6 ); i++)
-        K[i] = ((u64 *)k)[i];
+        K[i] = ld64(k, i);
 
     // 128 bit has only two keys A and B thus replacing both C and D with B then
     if(keysize == 128) {
@@ -675,8 +692,8 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
 
 #define LOW(Z) vgetq_lane_u64(Z,0)
 #define HIGH(Z) vgetq_lane_u64(Z,1)
-#define STORE(ip,X,Y) (((u64 *)(ip))[0]=HIGH(Y), ((u64 *)(ip))[1]=HIGH(X), ((u64 *)(ip))[2]=LOW(Y), ((u64 *)(ip))[3]=LOW(X))
-#define XOR_STORE(in,out,X,Y) (Y=XOR(Y,SET(((u64 *)(in))[2],((u64 *)(in))[0])), X=XOR(X,SET(((u64 *)(in))[3],((u64 *)(in))[1])), STORE(out,X,Y))
+#define STORE(ip,X,Y) (st64((ip), 0, HIGH(Y)), st64((ip), 1, HIGH(X)), st64((ip), 2, LOW(Y)), st64((ip), 3, LOW(X)))
+#define XOR_STORE(in,out,X,Y) (Y=XOR(Y,SET(ld64((in), 2),ld64((in), 0))), X=XOR(X,SET(ld64((in), 3),ld64((in), 1))), STORE(out,X,Y))
 
 #define ROR(X,r) vsriq_n_u64(SL(X,(64-r)),X,r)
 #define ROL(X,r) ROR(X,(64-r))
@@ -724,7 +741,7 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
     if(numbytes == 16) {                                \
         x[0] = nonce[1]; y[0]=nonce[0]; nonce[0]++;     \
         Encrypt_##keysize(x, y, ctx->key, 1);           \
-        ((u64 *)out)[1] = x[0]; ((u64 *)out)[0] = y[0]; \
+        st64(out, 1, x[0]); st64(out, 0, y[0]); \
         return 0;                                       \
     }                                                   \
                                                         \
@@ -773,14 +790,14 @@ static int internal_speck_ctr (unsigned char *out, const unsigned char *in, unsi
 
     int i;
     u64 nonce[2];
-    unsigned char block[16];
-    u64 *const block64 = (u64 *)block;
+    u64 block64[2];
+    unsigned char * const block = (unsigned char *)block64;
 
     if(!inlen)
         return 0;
 
-    nonce[0] = ((u64 *)n)[0];
-    nonce[1] = ((u64 *)n)[1];
+    nonce[0] = ld64(n, 0);
+    nonce[1] = ld64(n, 1);
 
     while(inlen >= 128) {
         speck_encrypt_xor(out, in, nonce, ctx, 128);
@@ -804,8 +821,8 @@ static int internal_speck_ctr (unsigned char *out, const unsigned char *in, unsi
 
     if(inlen >= 16) {
         speck_encrypt_xor(block, in, nonce, ctx, 16);
-        ((u64 *)out)[0] = block64[0] ^ ((u64 *)in)[0];
-        ((u64 *)out)[1] = block64[1] ^ ((u64 *)in)[1];
+        st64(out, 0, block64[0] ^ ld64(in, 0));
+        st64(out, 1, block64[1] ^ ld64(in, 1));
         in += 16; inlen -= 16; out += 16;
     }
 
@@ -825,7 +842,7 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
     size_t i;
 
     for(i = 0; i < (keysize >> 6); i++)
-        K[i] = ((u64 *)k)[i];
+        K[i] = ld64(k, i);
 
     // 128 bit has only two keys A and B thus replacing both C and D with B then
     if(keysize == 128) {
@@ -871,15 +888,15 @@ static int internal_speck_ctr (unsigned char *out, const unsigned char *in, unsi
         free(block);
         return 0;
     }
-    nonce[0] = htole64( ((u64*)n)[0] );
-    nonce[1] = htole64( ((u64*)n)[1] );
+    nonce[0] = htole64( ld64(n, 0) );
+    nonce[1] = htole64( ld64(n, 1) );
 
     t=0;
     while(inlen >= 16) {
         x = nonce[1]; y = nonce[0]; nonce[0]++;
         speck_encrypt(&x, &y, ctx, numrounds);
-        ((u64 *)out)[1+t] = htole64(x ^ ((u64 *)in)[1+t]);
-        ((u64 *)out)[0+t] = htole64(y ^ ((u64 *)in)[0+t]);
+        st64(out, 1+t, htole64(x ^ ld64(in, 1+t)));
+        st64(out, 0+t, htole64(y ^ ld64(in, 0+t)));
         t += 2;
         inlen -= 16;
     }
@@ -887,7 +904,7 @@ static int internal_speck_ctr (unsigned char *out, const unsigned char *in, unsi
     if(inlen > 0) {
         x = nonce[1]; y = nonce[0];
         speck_encrypt(&x, &y, ctx, numrounds);
-        ((u64 *)block)[1] = htole64(x); ((u64 *)block)[0] = htole64(y);
+        st64(block, 1, htole64(x)); st64(block, 0, htole64(y));
         for(i = 0; i < inlen; i++)
             out[i + 8*t] = block[i] ^ in[i + 8*t];
     }
@@ -904,7 +921,7 @@ static int speck_expand_key (speck_context_t *ctx, const unsigned char *k, int k
     u64 i;
 
     for(i = 0; i < (keysize >> 6); i++)
-        K[i] = htole64( ((u64 *)k)[i] );
+        K[i] = htole64( ld64(k, i) );
 
     for(i = 0; i < 33; i += 3) {
         ctx->key[i  ] = K[0];
@@ -995,14 +1012,14 @@ int speck_128_decrypt (unsigned char *inout, speck_context_t *ctx) {
     u64 x, y;
     int i;
 
-    x = le64toh( *(u64*)&inout[8] );
-    y = le64toh( *(u64*)&inout[0] );
+    x = le64toh( ld64(&inout[8], 0) );
+    y = le64toh( ld64(&inout[0], 0) );
 
     for(i = 31; i >= 0; i--)
         DR128(x, y, ctx->key[i]);
 
-    ((u64*)inout)[1] = htole64(x);
-    ((u64*)inout)[0] = htole64(y);
+    st64(inout, 1, htole64(x));
+    st64(inout, 0, htole64(y));
 
     return 0;
 }
@@ -1013,14 +1030,14 @@ int speck_128_encrypt (unsigned char *inout, speck_context_t *ctx) {
     u64 x, y;
     int i;
 
-    x = le64toh( *(u64*)&inout[8] );
-    y = le64toh( *(u64*)&inout[0] );
+    x = le64toh( ld64(&inout[8], 0) );
+    y = le64toh( ld64(&inout[0], 0) );
 
     for(i = 0; i < 32; i++)
         ER128(x, y, ctx->key[i]);
 
-    ((u64*)inout)[1] = htole64(x);
-    ((u64*)inout)[0] = htole64(y);
+    st64(inout, 1, htole64(x));
+    st64(inout, 0, htole64(y));
 
     return 0;
 }

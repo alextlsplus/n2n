@@ -51,8 +51,11 @@ int packet_header_decrypt (uint8_t packet[], uint16_t packet_len,
         speck_128_decrypt(packet, (speck_context_t*)ctx_iv);
 
         // extract the required data
-        *stamp = be64toh(*(uint64_t*)&packet[4]);
-        checksum_high = be32toh(*(uint32_t*)packet);
+        // packets need not be aligned
+        memcpy(stamp, &packet[4], sizeof(*stamp));
+        *stamp = be64toh(*stamp);
+        memcpy(&checksum_high, packet, sizeof(checksum_high));
+        checksum_high = be32toh(checksum_high);
 
         // restore original packet order before calculating checksum
         memcpy(&packet[0], &packet[20], 4);
@@ -82,8 +85,8 @@ int packet_header_encrypt (uint8_t packet[], uint16_t header_len, uint16_t packe
                            he_context_t *ctx, he_context_t *ctx_iv,
                            uint64_t stamp) {
 
-    uint32_t *p32 = (uint32_t*)packet;
-    uint64_t *p64 = (uint64_t*)packet;
+    uint32_t p32[6];  /* the first 24 bytes; packets need not be aligned */
+    uint64_t c64;
     uint64_t checksum = 0;
     uint32_t magic = 0x6E320000; /* == ASCII "n2__" */
     magic += header_len;
@@ -96,22 +99,28 @@ int packet_header_encrypt (uint8_t packet[], uint16_t header_len, uint16_t packe
 
     checksum = pearson_hash_64(packet, packet_len);
 
+    memcpy(p32, packet, sizeof(p32));
+
     // re-order packet
     p32[5] = p32[0];
 
     // add time stamp, checksum, and random to form the pre-IV
-    p64[0] = htobe64(checksum);
+    c64 = htobe64(checksum);
+    memcpy(&p32[0], &c64, sizeof(c64));
 
     p32[1] = p32[1] ^ htobe32((uint32_t)(stamp >> 32));
     p32[2] = htobe32((uint32_t)stamp);
 
     p32[3] = n2n_rand();
 
+    memcpy(packet, p32, sizeof(p32));
+
     // encrypt this pre-IV to IV
     speck_128_encrypt(packet, (speck_context_t*)ctx_iv);
 
     // place IV plus magic in packet
     p32[4] = htobe32(magic);
+    memcpy(&packet[16], &p32[4], sizeof(p32[4]));
 
     // encrypt, starting from magic
     speck_ctr(&packet[16], &packet[16], header_len - 16, packet, (speck_context_t*)ctx);

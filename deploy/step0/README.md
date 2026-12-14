@@ -62,7 +62,7 @@
 mkdir -p /opt/n2n && cd /opt/n2n
 curl -LO https://github.com/alextlsplus/n2n/releases/latest/download/n2n-linux-x86_64.tar.gz
 tar xzf n2n-linux-x86_64.tar.gz
-ls   # 应该能看到 supernode、edge、n2n-keygen（可能在一个子目录里）
+ls n2n   # 解压到子目录 n2n，里面有 supernode、edge、n2n-keygen
 ```
 
 ### 4.2 安装 supernode
@@ -70,15 +70,15 @@ ls   # 应该能看到 supernode、edge、n2n-keygen（可能在一个子目录�
 把本目录的 `setup-supernode.sh` 复制到服务器上，然后运行：
 
 ```bash
-sudo ./setup-supernode.sh install --public-ip 203.0.113.10 --bin-dir /opt/n2n --community mynet
+sudo ./setup-supernode.sh install --public-ip 203.0.113.10 --bin-dir /opt/n2n/n2n --community mynet
 ```
 
 参数说明：
 
 - `--public-ip`：edge 实际访问的公网 IP。
-- `--bin-dir`：含 `supernode` 和 `n2n-keygen` 的目录。
+- `--bin-dir`：含 `supernode` 和 `n2n-keygen` 的目录（按上面的步骤解压就是 `/opt/n2n/n2n`）。
 - `--ports`：可选，默认 `"443 8443 3478 4500 27015"`。
-- `--community`：网络名，默认 `mynet`。
+- `--community`：网络名，默认 `mynet`。1 到 19 个字符，只能用字母、数字、`_` 和 `-`。
 
 脚本会做这些事：
 
@@ -92,7 +92,7 @@ sudo ./setup-supernode.sh install --public-ip 203.0.113.10 --bin-dir /opt/n2n --
 
 ### 4.3 添加用户
 
-每台设备一个用户名（方便吊销，管理端口里也能看出是谁）：
+每台设备一个用户名（方便吊销，管理端口里也能看出是谁）。用户名 1 到 15 个字符，只能用字母、数字、`_` 和 `-`，更长的名字 n2n 会截断，导致认证失败：
 
 ```bash
 sudo ./setup-supernode.sh add-user laptop

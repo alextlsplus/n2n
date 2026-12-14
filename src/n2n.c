@@ -1061,8 +1061,14 @@ int memrnd (uint8_t *address, size_t len) {
 // exclusive-ors a specified memory area with another
 int memxor (uint8_t *destination, const uint8_t *source, size_t len) {
 
+    uint32_t d, s;
+
     for(; len >= 4; len -= 4) {
-        *(uint32_t*)destination ^= *(uint32_t*)source;
+        // need not be aligned
+        memcpy(&d, destination, sizeof(d));
+        memcpy(&s, source, sizeof(s));
+        d ^= s;
+        memcpy(destination, &d, sizeof(d));
         source += 4;
         destination += 4;
     }

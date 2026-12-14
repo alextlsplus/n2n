@@ -976,8 +976,11 @@ static const uint32_t rcon[] = {
     0x1B000000, 0x36000000 };
 
 
-#define GETU32(p) (be32toh((*((uint32_t*)(p)))))
-#define PUTU32(ct, st) { *((uint32_t*)(ct)) = htobe32((st)); }
+/* packets need not be aligned: memcpy() is a plain load/store where the cpu allows it */
+static inline uint32_t aes_ld32 (const void *p) { uint32_t v; memcpy(&v, p, sizeof(v)); return v; }
+static inline void aes_st32 (void *p, uint32_t v) { memcpy(p, &v, sizeof(v)); }
+#define GETU32(p) (be32toh(aes_ld32(p)))
+#define PUTU32(ct, st) { aes_st32((ct), htobe32((st))); }
 
 #define b0(x) ((uint8_t)(x))
 #define b1(x) ((uint8_t)((x) >> 8))
@@ -1226,8 +1229,8 @@ int aes_ecb_encrypt (unsigned char *out, const unsigned char *in, aes_context_t 
 }
 
 
-#define fix_xor(target, source) *(uint32_t*)&(target)[0] = *(uint32_t*)&(target)[0] ^ *(uint32_t*)&(source)[0]; *(uint32_t*)&(target)[4] = *(uint32_t*)&(target)[4] ^ *(uint32_t*)&(source)[4]; \
-                                *(uint32_t*)&(target)[8] = *(uint32_t*)&(target)[8] ^ *(uint32_t*)&(source)[8]; *(uint32_t*)&(target)[12] = *(uint32_t*)&(target)[12] ^ *(uint32_t*)&(source)[12];
+#define fix_xor(target, source) do { int fx_; for(fx_ = 0; fx_ < 16; fx_ += 4) \
+                                    aes_st32(&(target)[fx_], aes_ld32(&(target)[fx_]) ^ aes_ld32(&(source)[fx_])); } while(0)
 
 
 int aes_cbc_encrypt (unsigned char *out, const unsigned char *in, size_t in_len,

@@ -12,7 +12,6 @@ if [ "$ACTION" = "down" ]; then
 fi
 ip link add br99 type bridge 2>/dev/null || true
 ip link set br99 up
-i=1
 for n in sn e1 e2 e3; do
   ip netns add $n
   ip link add v-$n type veth peer name eth0 netns $n

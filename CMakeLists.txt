@@ -1,5 +1,6 @@
+# before project(): CMake 4 refuses projects that ask for compatibility with versions before 3.5
+cmake_minimum_required(VERSION 3.10)
 project(n2n)
-cmake_minimum_required(VERSION 2.6)
 include(CheckFunctionExists)
 SET(CMAKE_VERBOSE_MAKEFILE ON)
 
@@ -43,6 +44,7 @@ OPTION(BUILD_SHARED_LIBS "BUILD Shared Library" OFF)
 OPTION(N2N_OPTION_USE_PTHREAD "USE PTHREAD Library" ON)
 OPTION(N2N_OPTION_USE_OPENSSL "USE OPENSSL Library" OFF)
 OPTION(N2N_OPTION_USE_PCAPLIB "USE PCAP Library" OFF)
+OPTION(N2N_OPTION_USE_CAPLIB "USE libcap (Linux capabilities: drop privileges but keep CAP_NET_ADMIN)" OFF)
 OPTION(N2N_OPTION_USE_ZSTD "USE ZSTD Library" OFF)
 OPTION(N2N_OPTION_USE_PORT_MAPPING "Build router port mapping (NAT-PMP, UPnP) into the edge" ON)
 
@@ -229,15 +231,16 @@ target_link_libraries(example_edge_embed n2n)
 add_executable(example_sn_embed src/example_sn_embed.c)
 target_link_libraries(example_sn_embed n2n)
 
-if(N2N_OPTION_USE_PCAPLIB AND (NOT DEFINED WIN32))
-  # Linux Capabilities
+if(N2N_OPTION_USE_CAPLIB AND (NOT DEFINED WIN32) AND (NOT ANDROID))
+  # Linux Capabilities (was tied to the pcap option and linked a fixed "cap.a")
   find_library(CAP_LIB cap)
   if(CAP_LIB)
-    target_link_libraries(edge cap.a)
-    set(CMAKE_REQUIRED_LIBRARIES ${CAP_LIB})
-    ADD_DEFINITIONS("-DHAVE_LIBCAP")
+    target_link_libraries(edge ${CAP_LIB})
+    target_compile_definitions(edge PRIVATE HAVE_LIBCAP)
+  else()
+    message(WARNING "N2N_OPTION_USE_CAPLIB: libcap not found, building without it")
   endif()
-endif(N2N_OPTION_USE_PCAPLIB AND (NOT DEFINED WIN32))
+endif()
 
 install(TARGETS edge supernode
         RUNTIME DESTINATION sbin
