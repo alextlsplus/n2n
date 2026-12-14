@@ -28,8 +28,10 @@ mbit() { # Mbit/s of an "iperf3 ..." line in a result file, 0 if it failed
 atleast() { # <value> <minimum>
     awk -v v="$1" -v m="$2" 'BEGIN { exit !(v >= m) }'
 }
-flood_ran() { # <label>: the overload test produced a result
-    grep "^inner UDP flood" "$R/$1/result.txt" | grep -qv FAIL
+flood_ran() { # <label>: the overload test did push traffic into the edge (at least 20 MB)
+    local mb
+    mb=$(grep "^flood handed to the edge" "$R/$1/result.txt" | grep -oE '[0-9]+ MB' | cut -d ' ' -f 1)
+    [ "${mb:-0}" -ge 20 ]
 }
 alive() { # <label>
     grep -q "edges alive *yes" "$R/$1/result.txt"

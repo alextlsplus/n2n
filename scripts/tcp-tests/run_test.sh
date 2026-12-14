@@ -33,11 +33,16 @@ try:
  d=json.load(sys.stdin); print("%.1f Mbit/s"%(d["end"]["sum_received"]["bits_per_second"]/1e6))
 except Exception: print("FAIL")')
 res "iperf3 e1->e2 (8 streams)" "$T"
+# what e1's edge was handed: the TAP device's transmit counter (iperf3's own summary needs its
+# control connection, through the same flooded tunnel, and is often lost on a slow link)
+tapbytes() { ip netns exec e1 cat /sys/class/net/n2n0/statistics/tx_bytes 2>/dev/null || echo 0; }
+B0=$(tapbytes)
 T=$(timeout 40 ip netns exec e1 iperf3 -c 192.168.200.2 -t 8 -u -b 400M -l 1300 -J 2>/dev/null | python3 -c 'import json,sys
 try:
  d=json.load(sys.stdin); s=d["end"]["sum"]; print("%.1f Mbit/s recv, loss %.1f%%"%(s["bits_per_second"]/1e6*(100-s["lost_percent"])/100, s["lost_percent"]))
 except Exception: print("FAIL")')
 res "inner UDP flood 400M (overload)" "$T"
+res "flood handed to the edge" "$(( ($(tapbytes) - B0) / 1000000 )) MB"
 # queues (proxy, socket buffers) need to drain after overload: measure the time until the
 # tunnel answers again (up to 60 s), then the loss
 REC=60
