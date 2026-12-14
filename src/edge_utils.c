@@ -425,6 +425,7 @@ n2n_edge_t* edge_init (const n2n_edge_conf_t *conf, int *rv) {
     memcpy(&eee->conf, conf, sizeof(*conf));
     eee->curr_sn = eee->conf.supernodes;
     eee->start_time = time(NULL);
+    eee->traffic_ms = edge_ms(); /* idle only once nothing has happened for a while */
 
     eee->known_peers        = NULL;
     eee->pending_peers    = NULL;
@@ -1290,6 +1291,14 @@ static void check_p2p_alive (n2n_edge_t *eee) {
 }
 
 
+/* data traffic, for the idle state: unicast frames only (destination MAC's group bit clear) */
+static void note_traffic (n2n_edge_t *eee, const uint8_t *eth, size_t len) {
+
+    if((len >= 6) && !(eth[0] & 0x01))
+        eee->traffic_ms = edge_ms();
+}
+
+
 /* PING (QUERY_PEER with null target) to the current supernode only, which answers with a PONG
  * itself: tells whether it is still there */
 static void send_ping_curr_sn (n2n_edge_t *eee) {
@@ -1352,6 +1361,21 @@ static void check_supernode_alive (n2n_edge_t *eee) {
         eee->sn_probe_ms = 0;
         return;
     }
+
+    // idle: no PINGs; leaving it: PING now, and give up on a silent supernode a little later
+    if((ms - eee->traffic_ms >= N2N_EDGE_IDLE_MS) != eee->idle) {
+        eee->idle = !eee->idle;
+        traceEvent(TRACE_NORMAL, eee->idle ? "no traffic for %u s, supernode liveness PINGs paused"
+                                         : "traffic again (after more than %u s), supernode liveness PINGs resumed",
+                   (unsigned int)(N2N_EDGE_IDLE_MS / 1000));
+        if(!eee->idle) {
+            if(ms - eee->sn_answer_ms > N2N_EDGE_SN_PROBE_MS)
+                eee->sn_answer_ms = ms - N2N_EDGE_SN_PROBE_MS;
+            eee->sn_probe_ms = 0;
+        }
+    }
+    if(eee->idle)
+        return;
 
     quiet = ms - eee->sn_answer_ms;
 
@@ -2006,6 +2030,7 @@ static int handle_PACKET (n2n_edge_t * eee,
             data_sent_len = tuntap_write(&(eee->device), eth_payload, eth_size);
 
             if(data_sent_len == eth_size) {
+                note_traffic(eee, eth_payload, eth_size);
                 retval = 0;
             }
         } else {
@@ -2625,6 +2650,7 @@ void edge_read_from_tap (n2n_edge_t * eee) {
                 len = tmp_len;
             }
 
+            note_traffic(eee, eth_pkt, len);
             edge_send_packet2net(eee, eth_pkt, len);
         }
     }
@@ -3440,9 +3466,9 @@ int run_edge_loop (n2n_edge_t *eee) {
 #endif
 
         // short, so the supernode liveness timers, registration retries and connect() timeouts
-        // are looked at in time
-        wait_time.tv_sec = 0;
-        wait_time.tv_usec = 500000;
+        // are looked at in time; idle, half as often (any packet still wakes the loop at once)
+        wait_time.tv_sec = eee->idle ? 1 : 0;
+        wait_time.tv_usec = eee->idle ? 0 : 500000;
         rc = select(max_sock + 1, &socket_mask, use_write_mask ? &write_mask : NULL, NULL, &wait_time);
         now = time(NULL);
 

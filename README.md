@@ -18,7 +18,7 @@
 **相对 3.0 的改进：**
 
 - **向路由器申请端口映射（NAT-PMP、UPnP）**：edge 默认请局域网里的路由器转发自己的 UDP 端口。映射成功后，即使对端在对称 NAT 后面也能 P2P 直连，否则只能经 supernode 中转。从上游 dev 分支回移并改进：做进 edge 里（上游是单独的 `n2n-portfwd` 工具）、只映射 UDP、映射有一小时期限并定期续期、edge 退出时删除、启动时先拿到映射再注册。miniupnpc 和 libnatpmp 直接编进程序，不需要安装其他库。路由器不支持时 edge 照常工作，启动多等 2 到 3 秒；用 `--no-port-forwarding` 关闭。详见 [doc/PortMapping.md](doc/PortMapping.md)。
-- **supernode 故障时几秒内切换**：edge 配了多个 supernode（多个 `-l`，或从联邦学到）时，当前 supernode 停机、端口被封或线路中断，edge 在 4 到 6 秒内换到下一个，UDP 和 TCP 模式都适用（原来 TCP 模式约 18 到 27 秒，UDP 模式在一种情况下一直停在坏掉的 supernode 上）。edge 在 supernode 2 秒没应答时开始 PING，6 秒没应答就切换。同时修复了上游排序比较函数把 64 位差值截成 `int` 的 bug，它会让刚判为失效的 supernode 排到最前。只改 edge，协议不变。详见 [doc/Failover.md](doc/Failover.md)。
+- **supernode 故障时几秒内切换**：edge 配了多个 supernode（多个 `-l`，或从联邦学到）时，当前 supernode 停机、端口被封或线路中断，edge 在 4 到 6 秒内换到下一个，UDP 和 TCP 模式都适用（原来 TCP 模式约 18 到 27 秒，UDP 模式在一种情况下一直停在坏掉的 supernode 上）。edge 在 supernode 2 秒没应答时开始 PING，6 秒没应答就切换。同时修复了上游排序比较函数把 64 位差值截成 `int` 的 bug，它会让刚判为失效的 supernode 排到最前。只改 edge，协议不变。30 秒没有数据流量时 PING 自动暂停（省电，对手机、平板有用），有流量时立即恢复。详见 [doc/Failover.md](doc/Failover.md)。
 - **直连失效后几秒内回落中转**：edge 之间的 P2P 直连断了（NAT 映射过期、防火墙变化、网络切换），而两边都还连着 supernode 时，流量在 3 到 5 秒内改经 supernode 中转（原来要 10 到 20 秒，期间丢包）。只有一个方向断时也一样。直连恢复后照常重新打洞回到 P2P。只改 edge，协议不变。详见 [doc/Failover.md](doc/Failover.md#direct-path-fallback-peer-to-peer)。
 - **TCP 模式重写为非阻塞分帧**：每帧只发一次 `send()`；发送了一半的帧会先补发完整；发送缓冲区满时整帧丢弃（等同于 UDP 丢包），不再断开连接。
 - **修复 edge 断线即崩溃的问题**（`FD_ISSET(-1)` 导致 abort）；断线后 1 秒内自动重连并重新注册。

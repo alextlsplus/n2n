@@ -2,6 +2,7 @@
 # Functional tests for supernode failover; see netsetup.sh for the topology.
 #
 # usage: sudo run.sh <directory with edge and supernode>
+#        sudo TESTS="idle" run.sh <dir>        only some groups (scenarios, loss, idle)
 #        sudo MEASURE_ONLY=1 run.sh <dir>   only report times, assert nothing
 #                                           (to measure an older build)
 # needs: iproute2, nftables (nft), python3, ping
@@ -16,6 +17,10 @@
 # the longest pause in a ping from A to B (5 per second) relayed through the
 # supernodes. Then, with 10% random packet loss on edge A's link for 90 s (UDP
 # and TCP mode), the edge must not give up on its supernode.
+# Idle (no traffic for 30 s), edge A stops its liveness PINGs: it may send at most
+# IDLE_MAX_PACKETS UDP packets to the supernodes in IDLE_SECS. Then its supernode
+# is blocked while it is idle, and a ping started afterwards must get through
+# within MAX_OUTAGE s again (UDP and TCP mode).
 
 set -u
 
@@ -29,6 +34,8 @@ MAX_SWITCH=9         # seconds, edge A registered with the other supernode
 MAX_OUTAGE=10        # seconds, longest pause of the relayed ping
 GIVE_UP=90           # seconds before a measurement is abandoned
 LOSS_SECS=90
+IDLE_SECS=30         # idle measurement
+IDLE_MAX_PACKETS=8   # UDP packets to the supernodes in IDLE_SECS while idle
 FAILS=0
 PIDS=""
 SUMMARY=""
@@ -224,18 +231,89 @@ loss_test () { # <proto: udp | tcp>
   stop_supernodes
 }
 
+# Idle edge: no liveness PINGs, and a supernode that died during the quiet time
+# is still left quickly once there is traffic again.
+idle_test () { # <mode: udp | tcp>
+  local mode=$1 name="$1-idle" opt sn other _ t_fail t_ping pingpid gap pkts paused
+  [ "$mode" = tcp ] && opt=-S2 || opt=-S1
+  say "$mode (${opt}), idle edge: liveness PINGs paused, a supernode lost meanwhile is left quickly"
+  start_supernodes "$name"
+  start_edges "$name" "$opt"
+  sn=$(wait_ready)
+  if [ "$sn" = "none" ]; then
+    fail "$name: edge A never got ready"
+    stop_edges; stop_supernodes; return
+  fi
+
+  # 30 s after the last traffic (wait_ready's ping) the edge goes idle
+  paused=""
+  for _ in $(seq 1 90); do
+    if grep -q 'liveness PINGs paused' "$LOG/edge-a-$name.log"; then paused=1; break; fi
+    sleep 0.5
+  done
+  if [ -z "$paused" ] && [ "$MEASURE_ONLY" != 1 ]; then
+    fail "$name: edge A never paused its PINGs"
+    stop_edges; stop_supernodes; return
+  fi
+
+  if [ "$mode" = udp ]; then
+    ip netns exec fo-a nft add rule inet fotest output ip daddr 10.98.0.1 udp dport '{ 7701, 7702 }' counter
+    sleep "$IDLE_SECS"
+    pkts=$(ip netns exec fo-a nft list chain inet fotest output | grep -o 'packets [0-9]*' | awk '{ print $2 }')
+    ip netns exec fo-a nft flush chain inet fotest output
+    echo "     idle: $pkts packets to the supernodes in $IDLE_SECS s"
+    SUMMARY="$SUMMARY$(printf '%-12s %s packets to the supernodes in %d s idle' "$name" "$pkts" "$IDLE_SECS")\n"
+    if [ "$MEASURE_ONLY" != 1 ]; then
+      if [ "$pkts" -le "$IDLE_MAX_PACKETS" ]; then pass "$name: at most $IDLE_MAX_PACKETS packets idle"; else fail "$name: $pkts packets idle"; fi
+    fi
+  fi
+
+  sn=$(current_a)
+  other=$([ "$sn" = 7701 ] && echo 7702 || echo 7701)
+  t_fail=$(now)
+  block "$sn"
+  sleep 2
+  t_ping=$(now)
+  ip netns exec fo-a ping -D -i 0.2 -W 1 10.97.0.2 >"$LOG/ping-$name.log" 2>&1 &
+  pingpid=$!
+  for _ in $(seq 1 $((GIVE_UP * 2))); do
+    [ "$(replies_after "$LOG/ping-$name.log" "$t_fail")" -ge 10 ] && break
+    sleep 0.5
+  done
+  kill "$pingpid" 2>/dev/null; wait "$pingpid" 2>/dev/null
+  # from the first ping on (2 s after the block): before it there was nothing to send
+  gap=$(awk -v t0="$t_ping" -F'[][]' '/bytes from/ { printf "%.1f", $2 - t0; found = 1; exit }
+                                     END { if (!found) printf "%d", 999 }' "$LOG/ping-$name.log")
+  echo "     supernode $sn blocked while idle; first ping reply after $gap s; now on $(current_a) (other: $other)"
+  SUMMARY="$SUMMARY$(printf '%-12s first reply %6s s after traffic resumed (supernode lost while idle)' "$name" "$gap")\n"
+  if [ "$MEASURE_ONLY" != 1 ]; then
+    if le "$gap" "$MAX_OUTAGE"; then pass "$name: traffic through again within ${MAX_OUTAGE} s"; else fail "$name: traffic through again only after $gap s"; fi
+  fi
+  unblock
+  stop_edges
+  stop_supernodes
+}
+
 # ---------------------------------------------------------------------------
 
 "$HERE/netsetup.sh" down
 "$HERE/netsetup.sh" up || exit 1
 
-for mode in udp tcp; do
-  for failure in stop block; do
-    scenario "$mode" "$failure"
-  done
+# TESTS="..." runs only some groups: scenarios, loss, idle
+TESTS=${TESTS:-"scenarios loss idle"}
+for group in $TESTS; do
+  case $group in
+    scenarios)
+      for mode in udp tcp; do
+        for failure in stop block; do
+          scenario "$mode" "$failure"
+        done
+      done ;;
+    loss) loss_test udp; loss_test tcp ;;
+    idle) idle_test udp; idle_test tcp ;;
+    *) echo "unknown test group: $group"; exit 2 ;;
+  esac
 done
-loss_test udp
-loss_test tcp
 
 echo
 echo "summary:"

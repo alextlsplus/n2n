@@ -28,6 +28,16 @@ and the supernode are the same, so it works with any 3.0 supernode.
 - **TCP mode.** The liveness check runs through the TCP connection. When the
   supernode is gone, the edge closes the connection instead of waiting for TCP
   keepalive (about 60 s). A connection attempt now times out after 3 s (was 5 s).
+- **Idle edge.** After 30 s without data traffic (no unicast frame to or from
+  the TAP device), the edge stops the PINGs and its main loop wakes once a
+  second instead of twice; this matters on phones and tablets, where a packet
+  every 2 s keeps the radio from sleeping. Broadcast and multicast frames
+  (ARP requests, mDNS, IPv6 neighbour discovery) do not count, since the
+  operating system sends them on its own. While idle, a dead supernode is
+  noticed by the regular re-registration (every 20 s) instead. The first frame
+  after the quiet time PINGs the supernode at once, so one that died meanwhile
+  is left about 4 s later. The log shows `supernode liveness PINGs paused` and
+  `resumed`.
 - **Bug fix: a failed supernode could be chosen again.** The supernodes are
   sorted by a 64-bit selection value, and the comparison returned the difference
   truncated to an `int`, so the supernode just marked "bad" could sort first.
@@ -77,7 +87,23 @@ Run the tests (needs root, nftables, iproute2, python3):
 sudo scripts/failover-tests/run.sh <directory with edge and supernode>
 ```
 
-`MEASURE_ONLY=1` only reports the times, for measuring an older build.
+`MEASURE_ONLY=1` only reports the times, for measuring an older build;
+`TESTS="scenarios loss idle"` picks the groups to run.
+
+Idle edge (the `idle` group): packets edge A sent to the supernodes in 30 s
+without traffic, and, with its supernode blocked while it was idle, how long a
+ping started afterwards waited for its first reply:
+
+| | before | after |
+| --- | --- | --- |
+| UDP packets to the supernodes, 30 s idle | 18 | 4 |
+| first reply, supernode lost while idle (UDP) | 5.1 s | 4.3 s |
+| first reply, supernode lost while idle (TCP) | 3.1 s | 5.9 s |
+
+The 4 packets are the regular re-registration and the periodic load comparison
+of the supernodes. In TCP mode the edge now first has to notice the silent
+supernode (it was PINGing it all along before), so that case takes a few
+seconds longer.
 
 ## Direct path fallback (peer to peer)
 
@@ -129,6 +155,7 @@ sudo scripts/p2p-fallback-tests/run.sh <directory with edge and supernode>
 
 The times are compile-time constants in `include/n2n_define.h`:
 `N2N_EDGE_SN_PROBE_MS`, `N2N_EDGE_SN_PROBE_EVERY_MS`, `N2N_EDGE_SN_DEAD_MS`,
-`N2N_EDGE_SN_RETRY_MS`, `N2N_EDGE_SUP_ATTEMPTS` and `N2N_TCP_CONNECT_TIMEOUT`.
+`N2N_EDGE_SN_RETRY_MS`, `N2N_EDGE_SUP_ATTEMPTS`, `N2N_TCP_CONNECT_TIMEOUT` and
+`N2N_EDGE_IDLE_MS` (30 s; idle time before the PINGs stop).
 A shorter dead time switches sooner but risks giving up on a supernode during a
 short burst of loss.
