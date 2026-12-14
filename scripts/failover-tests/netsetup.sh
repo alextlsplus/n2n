@@ -38,7 +38,7 @@ for pair in fo-sn:10.98.0.1 fo-a:10.98.0.11 fo-b:10.98.0.12; do
 done
 
 # an empty filter table in each namespace for the tests' blocking and loss rules
-for n in fo-sn fo-a; do
+for n in fo-sn fo-a fo-b; do
   ip netns exec "$n" nft -f - <<'EOF'
 table inet fotest {
   chain input  { type filter hook input  priority 0; policy accept; }

@@ -1198,7 +1198,95 @@ static void check_join_multicast_group (n2n_edge_t *eee) {
 
 /* ************************************** */
 
-/** Send a QUERY_PEER packet to the current supernode. */
+/* a peer answered over the direct path (PACKET, REGISTER_ACK; not REGISTER, which a peer sends
+ * whether or not our packets reach it) */
+static void p2p_answered (n2n_edge_t *eee, const n2n_mac_t mac) {
+
+    struct peer_info *peer;
+
+    HASH_FIND_PEER(eee->known_peers, mac, peer);
+    if(peer)
+        peer->p2p_rx_ms = edge_ms();
+}
+
+
+/* a PACKET from a peer came through the supernode although we would send to it directly: the peer
+ * probably does not hear us any more and has given up the direct path. Give the direct path one
+ * more N2N_EDGE_P2P_LAST_CHANCE_MS to answer (check_p2p_alive() probes at once), instead of
+ * waiting the whole N2N_EDGE_P2P_DEAD_MS. A peer that sends through the supernode for another
+ * reason (it just forgot us for being idle) answers the probe, and the direct path stays. */
+static void p2p_relayed (n2n_edge_t *eee, const n2n_mac_t mac) {
+
+    struct peer_info *peer;
+    uint64_t ms, cut;
+
+    HASH_FIND_PEER(eee->known_peers, mac, peer);
+    if(!peer || (peer->p2p_rx_ms == 0))
+        return;
+
+    ms = edge_ms();
+    cut = ms - (N2N_EDGE_P2P_DEAD_MS - N2N_EDGE_P2P_LAST_CHANCE_MS);
+    if(peer->p2p_rx_ms > cut)
+        peer->p2p_rx_ms = cut;
+    // whether or not we were sending to it just now (an answer goes out directly next), count as
+    // sending since then, so that the next PACKET to it does not restart the clock
+    if((peer->p2p_tx_ms == 0) || (ms - peer->p2p_tx_ms > N2N_EDGE_P2P_DEAD_MS) || (peer->p2p_tx_since_ms > cut))
+        peer->p2p_tx_since_ms = cut;
+    peer->p2p_tx_ms = ms;
+}
+
+
+/* Direct path liveness: while PACKETs go to a peer directly and nothing comes back directly for
+ * N2N_EDGE_P2P_PROBE_MS, send it REGISTERs (answered with REGISTER_ACK); after N2N_EDGE_P2P_DEAD_MS
+ * without an answer, forget the direct path so that PACKETs go through the supernode right away
+ * instead of being lost until the peer times out. find_peer_destination() then asks the supernode
+ * about the peer and hole punching starts over, restoring the direct path when it works again. */
+static void check_p2p_alive (n2n_edge_t *eee) {
+
+    struct peer_info *peer, *tmp;
+    uint64_t ms, quiet, since;
+    macstr_t mac_buf;
+    n2n_sock_str_t sockbuf;
+
+    if(!eee->conf.allow_p2p)
+        return;
+
+    ms = edge_ms();
+
+    HASH_ITER(hh, eee->known_peers, peer, tmp) {
+        if((peer->p2p_rx_ms == 0) || (peer->p2p_rx_ms > ms) || (peer->p2p_tx_ms > ms)) {
+            // new peer, or clock set back: start counting from now
+            peer->p2p_rx_ms = ms;
+            peer->p2p_tx_ms = 0;
+            continue;
+        }
+
+        // not sending to it directly: nothing to check
+        if((peer->p2p_tx_ms == 0) || (ms - peer->p2p_tx_ms > N2N_EDGE_P2P_DEAD_MS))
+            continue;
+
+        since = max(peer->p2p_rx_ms, peer->p2p_tx_since_ms);
+        quiet = (ms > since) ? (ms - since) : 0;
+
+        if(quiet >= N2N_EDGE_P2P_DEAD_MS) {
+            traceEvent(TRACE_NORMAL, "no answer from %s [%s] directly for %u ms, using the supernode",
+                       macaddr_str(mac_buf, peer->mac_addr), sock_to_cstr(sockbuf, &(peer->sock)),
+                       (unsigned int)quiet);
+            HASH_DEL(eee->known_peers, peer);
+            free(peer);
+            continue;
+        }
+
+        if((quiet >= N2N_EDGE_P2P_PROBE_MS) && (ms >= peer->p2p_probe_ms + N2N_EDGE_P2P_PROBE_EVERY_MS)) {
+            send_register(eee, &(peer->sock), peer->mac_addr, peer->last_cookie);
+            if(quiet >= N2N_EDGE_P2P_PROBE_MS + N2N_EDGE_P2P_PROBE_EVERY_MS)
+                send_register(eee, &(peer->sock), peer->mac_addr, peer->last_cookie);
+            peer->p2p_probe_ms = ms;
+        }
+    }
+}
+
+
 /* PING (QUERY_PEER with null target) to the current supernode only, which answers with a PONG
  * itself: tells whether it is still there */
 static void send_ping_curr_sn (n2n_edge_t *eee) {
@@ -1288,6 +1376,7 @@ static void check_supernode_alive (n2n_edge_t *eee) {
 }
 
 
+/** Send a QUERY_PEER packet to the current supernode. */
 void send_query_peer (n2n_edge_t * eee,
                       const n2n_mac_t dst_mac) {
 
@@ -2234,6 +2323,7 @@ static int find_peer_destination (n2n_edge_t * eee,
     n2n_sock_str_t sockbuf;
     int retval = 0;
     time_t now = time(NULL);
+    uint64_t ms;
 
     if(is_multi_broadcast(mac_address)) {
         traceEvent(TRACE_DEBUG, "multicast or broadcast destination peer, using supernode");
@@ -2258,6 +2348,11 @@ static int find_peer_destination (n2n_edge_t * eee,
             /* Valid known peer found */
             memcpy(destination, &scan->sock, sizeof(n2n_sock_t));
             retval = 1;
+            // for check_p2p_alive(): sending directly, since when
+            ms = edge_ms();
+            if(ms - scan->p2p_tx_ms > N2N_EDGE_P2P_DEAD_MS)
+                scan->p2p_tx_since_ms = ms;
+            scan->p2p_tx_ms = ms;
         }
     }
 
@@ -2687,6 +2782,11 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr_in *sender_sock, const 
                                                from_supernode ? N2N_FORWARDED_REG_COOKIE : N2N_REGULAR_REG_COOKIE,
                                                NULL, NULL, orig_sender);
 
+                if(!from_supernode)
+                    p2p_answered(eee, pkt.srcMac);
+                else if(!is_multi_broadcast(pkt.dstMac)) /* broadcasts always come that way */
+                    p2p_relayed(eee, pkt.srcMac);
+
                 handle_PACKET(eee, from_supernode, &pkt, orig_sender, udp_buf + idx, udp_size - idx);
                 break;
             }
@@ -2771,6 +2871,8 @@ void process_udp (n2n_edge_t *eee, const struct sockaddr_in *sender_sock, const 
                 peer_set_p2p_confirmed(eee, ra.srcMac,
                                       ra.cookie,
                                       &sender, now);
+                if(!from_supernode)
+                    p2p_answered(eee, ra.srcMac);
                 break;
             }
 
@@ -3356,6 +3458,7 @@ int run_edge_loop (n2n_edge_t *eee) {
 
         // finished processing select data
         check_supernode_alive(eee);
+        check_p2p_alive(eee);
         update_supernode_reg(eee, now);
 
         numPurged = 0;

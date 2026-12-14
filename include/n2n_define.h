@@ -126,6 +126,15 @@ enum sn_purge {SN_PURGEABLE = 0, SN_UNPURGEABLE = 1};
 #define N2N_EDGE_SN_PROBE_EVERY_MS  1000
 #define N2N_EDGE_SN_DEAD_MS         6000
 #define N2N_EDGE_SN_RETRY_MS        1000
+/* direct path liveness (edge): while PACKETs go to a peer directly, the peer is sent a REGISTER
+ * once nothing (PACKET, REGISTER_ACK) has come back directly for N2N_EDGE_P2P_PROBE_MS, then
+ * every N2N_EDGE_P2P_PROBE_EVERY_MS (two at a time after the first); after N2N_EDGE_P2P_DEAD_MS
+ * without an answer the peer is reached through the supernode again, and the usual hole
+ * punching goes on to restore the direct path */
+#define N2N_EDGE_P2P_PROBE_MS       1000
+#define N2N_EDGE_P2P_PROBE_EVERY_MS  500
+#define N2N_EDGE_P2P_DEAD_MS        3000
+#define N2N_EDGE_P2P_LAST_CHANCE_MS 1000  /* after a PACKET from it came through the supernode */
 #define N2N_PATHNAME_MAXLEN       256
 #define N2N_EDGE_MGMT_PORT        5644
 #define N2N_EDGE_PORT_FWD_WAIT_MS 4000          /* longest wait for a router port mapping before registering */

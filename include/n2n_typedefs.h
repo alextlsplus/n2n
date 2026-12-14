@@ -451,6 +451,10 @@ struct peer_info {
     time_t                           last_sent_query;
     SN_SELECTION_CRITERION_DATA_TYPE selection_criterion;
     uint64_t                         last_valid_time_stamp;
+    uint64_t                         p2p_rx_ms;     /* edge: last answer over the direct path (PACKET, REGISTER_ACK) */
+    uint64_t                         p2p_tx_ms;     /* edge: last PACKET sent over the direct path */
+    uint64_t                         p2p_tx_since_ms; /* edge: since when PACKETs are being sent directly without a pause */
+    uint64_t                         p2p_probe_ms;  /* edge: last REGISTER sent to check the direct path */
     char                             *ip_addr;
     uint8_t                          local;
     time_t                           uptime;

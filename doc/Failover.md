@@ -1,5 +1,9 @@
 # Supernode Failover (edge)
 
+This page covers two things the edge now notices within seconds: a failed
+supernode (below) and a broken direct path to a peer
+([further down](#direct-path-fallback-peer-to-peer)).
+
 An edge given several supernodes (`-l` more than once, or learned from a
 [federation](Federation.md)) moves to another one when the one it uses stops
 working. This fork makes that take a few seconds instead of up to a minute or
@@ -66,6 +70,52 @@ sudo scripts/failover-tests/run.sh <directory with edge and supernode>
 ```
 
 `MEASURE_ONLY=1` only reports the times, for measuring an older build.
+
+## Direct path fallback (peer to peer)
+
+The same idea applies to the direct (P2P) path between two edges. Before, an
+edge kept sending directly to a peer until 10 s after the last packet it
+received from it directly, so packets were lost for 10 s or more when the
+direct path broke (a NAT mapping expired, a firewall changed, the network
+switched), even though the supernode could have relayed them.
+
+- While PACKETs go to a peer directly and nothing has come back directly
+  (PACKET or REGISTER_ACK) for 1 s, the edge sends the peer REGISTERs, every
+  0.5 s, two at a time after the first. The peer answers with REGISTER_ACK, so
+  traffic in one direction only is no problem.
+- After 3 s without an answer, the edge forgets the direct path: the next
+  PACKETs go through the supernode. The usual hole punching then goes on and
+  brings the direct path back once it works again.
+- When a peer's PACKETs suddenly come through the supernode although the edge
+  still sends to it directly, the peer has most likely given up on the direct
+  path because it does not hear this edge. The edge then gives the direct path
+  only 1 more second to answer. This matters when only one direction is lost.
+  Broadcasts, which always go through the supernode, do not count.
+
+A REGISTER from the peer does not count as an answer: a peer sends those
+whether or not our packets reach it.
+
+Measured with `scripts/p2p-fallback-tests` (two edges, one supernode, the
+direct path between the edges broken while both still reach the supernode;
+four runs of the new edge):
+
+| scenario | before: longest ping pause | after |
+| --- | --- | --- |
+| both directions lost | 9.4 s | 3.3 to 4.7 s |
+| only one direction lost | 19.6 s | 4.3 to 4.5 s |
+
+With 10% random loss on the direct path and traffic in one direction only for
+60 s, the edges never gave up the direct path. Once the path works again, the
+edges were peer-to-peer again after 16 to 18 s (before: 8 to 19 s); that part
+is the unchanged hole punching.
+
+Times: `N2N_EDGE_P2P_PROBE_MS`, `N2N_EDGE_P2P_PROBE_EVERY_MS`,
+`N2N_EDGE_P2P_DEAD_MS` and `N2N_EDGE_P2P_LAST_CHANCE_MS` in
+`include/n2n_define.h`.
+
+```sh
+sudo scripts/p2p-fallback-tests/run.sh <directory with edge and supernode>
+```
 
 ## Tuning
 
