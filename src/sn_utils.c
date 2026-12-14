@@ -884,11 +884,13 @@ void update_node_supernode_association (struct sn_community *comm,
             memcpy((struct sockaddr_in*)&(assoc->sock), sender_sock, sizeof(struct sockaddr_in));
             assoc->last_seen = now;
             HASH_ADD(hh, comm->assoc, mac, sizeof(n2n_mac_t), assoc);
-        } else {
-            // already there, update socket and time only
-            memcpy((struct sockaddr_in*)&(assoc->sock), sender_sock, sizeof(struct sockaddr_in));
-            assoc->last_seen = now;
         }
+    } else {
+        // already there, update socket and time only (the edge may have moved to another
+        // supernode; upstream had this branch inside the malloc check, so it never ran and
+        // packets kept going to the edge's first supernode)
+        memcpy((struct sockaddr_in*)&(assoc->sock), sender_sock, sizeof(struct sockaddr_in));
+        assoc->last_seen = now;
     }
 }
 
@@ -1429,7 +1431,7 @@ static int purge_expired_communities (n2n_sn_t *sss,
 
         // purge the community's associated peers (connected to other supernodes)
         HASH_ITER(hh, comm->assoc, assoc, tmp_assoc) {
-            if(comm->assoc->last_seen < (now - 3 * REGISTRATION_TIMEOUT)) {
+            if(assoc->last_seen < (now - 3 * REGISTRATION_TIMEOUT)) { /* each entry's own age, not the first entry's */
                 HASH_DEL(comm->assoc, assoc);
                 free(assoc);
                 num_assoc++;

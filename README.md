@@ -27,6 +27,10 @@
     - 修复发送失败后的释放后使用（use-after-free）；
     - 空连接和异常帧会被自动清理；
     - 连接数达到上限时不再导致 CPU 空转。
+- **修复三个会让网络不通的 bug**（有回归测试 `scripts/regression-tests`）：
+    - TCP 模式（`-S2`）不带 `-a`、由 supernode 分配 IP 时，edge 启动时一直卡住拿不到地址；
+    - edge 默认的后台模式下，端口映射线程和 supernode 域名解析线程丢失（只有加 `-f` 时正常），映射到期后不再续期；
+    - supernode 联邦有 3 个以上 supernode 时，一个 edge 换了 supernode 后，其他 supernode 上的 edge 约 3 分钟连不上它（上游 bug）。
 - **其他修复**：
     - `-n` 参数格式错误时可能崩溃；
     - 多处日志格式串错误、socket 泄漏；
