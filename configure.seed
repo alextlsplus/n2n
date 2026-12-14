@@ -124,6 +124,10 @@ else
 dnl> wget -O config.guess 'http://git.savannah.gnu.org/gitweb/?p=config.git;a=blob_plain;f=config.guess;hb=HEAD'
    OSNAME=`./config.guess`
 fi
+dnl> a packaged build names its target itself (the build host says little about a static binary)
+if test -n "${N2N_OSNAME}"; then
+   OSNAME="${N2N_OSNAME}"
+fi
 AC_DEFINE_UNQUOTED(PACKAGE_OSNAME, "${OSNAME}", [OS name])
 AC_DEFINE_UNQUOTED(GIT_RELEASE, "${GIT_RELEASE}", [GIT release])
 

@@ -10,7 +10,8 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `n2n-linux-x86_64.tar.gz` | `edge`、`supernode`、`n2n-keygen`，Ubuntu 24.04 编译，可在 Ubuntu 26.04 上运行 |
+| `n2n-linux-x86_64.tar.gz` | `edge`、`supernode`、`n2n-keygen`，用 musl 静态链接，不依赖任何库，任何 x86_64 Linux 发行版都能直接运行（包括 CentOS 7、Debian 9 这类老系统和 Alpine） |
+| `n2n-linux-x86_64-aesni.tar.gz` | 同上，但用 Intel AES-NI 指令加速 AES 加密（`-A3`，默认的加密方式），并启用 SSSE3/SSE4 加速其他算法。需要 2010 年以后的 CPU；CPU 不支持时程序启动即退出并提示改用上面的通用版 |
 | `n2n-android-arm64-v8a.tar.gz`、`n2n-android-armeabi-v7a.tar.gz` | 已 root 的 Android 设备用的命令行版 `edge`、`supernode`、`n2n-keygen` 和启动脚本（64 位 / 32 位 ARM），不是 App，用法见 [doc/Android.md](doc/Android.md) |
 | `n2n-windows-x64.zip` | `edge.exe`、`supernode.exe`、`n2n-keygen.exe`，只依赖系统 DLL；edge 需要先安装 [tap-windows6](https://github.com/OpenVPN/tap-windows6) 驱动 |
 

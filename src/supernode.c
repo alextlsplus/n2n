@@ -546,6 +546,7 @@ int main (int argc, char * const argv[]) {
     struct peer_info *scan, *tmp;
 
 
+    n2n_check_cpu();
     sn_init_defaults(&sss_node);
     add_federation_to_communities(&sss_node);
 

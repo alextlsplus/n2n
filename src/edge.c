@@ -1020,6 +1020,8 @@ int main (int argc, char* argv[]) {
     initWin32();
 #endif
 
+    n2n_check_cpu();
+
     /* Defaults */
     edge_init_conf_defaults(&conf);
     memset(&ec, 0, sizeof(ec));

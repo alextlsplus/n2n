@@ -865,6 +865,37 @@ void print_n2n_version () {
 
 /* *********************************************** */
 
+/* A build that the compiler let use CPU extensions (the "aesni" release package:
+ * -march=x86-64-v2 -maes) would die of an illegal instruction on a CPU without
+ * them, somewhere in the middle of the cipher code. Check first and say so. */
+void n2n_check_cpu (void) {
+
+#if defined(__x86_64__) && defined(__GNUC__) && (defined(__AES__) || defined(__SSE4_2__) || defined(__SSSE3__))
+    const char *missing = NULL;
+
+    __builtin_cpu_init();
+#if defined(__AES__)
+    if(!__builtin_cpu_supports("aes"))
+        missing = "AES-NI";
+#endif
+#if defined(__SSE4_2__)
+    if(!missing && !__builtin_cpu_supports("sse4.2"))
+        missing = "SSE4.2";
+#endif
+#if defined(__SSSE3__)
+    if(!missing && !__builtin_cpu_supports("ssse3"))
+        missing = "SSSE3";
+#endif
+    if(missing) {
+        fprintf(stderr, "this n2n build needs a CPU with %s, which this one lacks: "
+                        "use the generic build instead\n", missing);
+        exit(1);
+    }
+#endif
+}
+
+/* *********************************************** */
+
 size_t purge_expired_nodes (struct peer_info **peer_list,
                             SOCKET socket_not_to_close,
                             n2n_tcp_connection_t **tcp_connections,

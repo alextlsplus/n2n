@@ -210,6 +210,7 @@ uint8_t is_null_mac (const n2n_mac_t dest_mac);
 char* msg_type2str (uint16_t msg_type);
 void hexdump (const uint8_t * buf, size_t len);
 void print_n2n_version ();
+void n2n_check_cpu (void);
 int is_empty_ip_address (const n2n_sock_t * sock);
 void print_edge_stats (const n2n_edge_t *eee);
 int memrnd (uint8_t *address, size_t len);
