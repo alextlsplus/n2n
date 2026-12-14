@@ -65,6 +65,8 @@ tar xzf n2n-linux-x86_64.tar.gz
 ls n2n   # 解压到子目录 n2n，里面有 supernode、edge、n2n-keygen
 ```
 
+程序是静态链接的，任何 x86_64 Linux 都能直接运行。supernode 不解密 edge 之间的数据，用这个通用版就够了；`n2n-linux-x86_64-aesni.tar.gz` 版加速的是 edge 的 AES 加密，适合流量大的 Linux edge（CPU 要支持 AES-NI：`grep -qw aes /proc/cpuinfo && echo yes`）。
+
 ### 4.2 安装 supernode
 
 把本目录的 `setup-supernode.sh` 复制到服务器上，然后运行：

@@ -50,3 +50,4 @@ coverage/
 *.indent
 *.unc-backup.md5~
 *.unc-backup~
+.musl-kernel-include/

@@ -4,7 +4,8 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `n2n-linux-x86_64.tar.gz` | `edge`、`supernode`、`n2n-keygen`（Linux x86_64，可在 Ubuntu 24.04 / 26.04 上运行） |
+| `n2n-linux-x86_64.tar.gz` | `edge`、`supernode`、`n2n-keygen`（Linux x86_64，静态链接，任何发行版都能直接运行，包括 CentOS 7 这类老系统） |
+| `n2n-linux-x86_64-aesni.tar.gz` | 同上，用 AES-NI 加速 AES 加密；需要 2010 年以后的 CPU（`grep -w aes /proc/cpuinfo` 有输出即可），否则启动时提示改用通用版 |
 | `n2n-android-arm64-v8a.tar.gz` / `n2n-android-armeabi-v7a.tar.gz` | 已 root 的 Android 设备用的命令行版 `edge`、`supernode`、`n2n-keygen` 和启动脚本 `n2n-android.sh`（64 位 / 32 位 ARM，不是 App，见 doc/Android.md） |
 | `n2n-windows-x64.zip` | `edge.exe`、`supernode.exe`、`n2n-keygen.exe`（edge 需要先安装 tap-windows6 驱动） |
 

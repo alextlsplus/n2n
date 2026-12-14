@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   linux:
-    name: Linux x86_64 build + unit tests
+    name: Linux x86_64 build + unit tests (glibc, dynamic)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -43,6 +43,51 @@ jobs:
       - name: Unit tests
         run: make test
 
+  linux-static:
+    # the release packages: static musl binaries that run on any x86_64 distribution,
+    # old glibc or none; the functional tests run these same generic binaries
+    name: Linux x86_64 static build (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - variant: generic
+            package: n2n-linux-x86_64
+          - variant: aesni
+            package: n2n-linux-x86_64-aesni
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the version number counts the commits (r<count>)
+
+      - name: Install build dependencies
+        run: |
+          bash scripts/ci/apt-install.sh musl-tools linux-libc-dev autoconf automake file
+
+      - name: Build (musl, static)
+        run: bash scripts/ci/build-static.sh ${{ matrix.variant }}
+
+      - name: Unit tests
+        run: make test
+
+      - name: Check binaries (static, AES-NI only in the aesni build, run on an old distribution)
+        run: |
+          ./edge --help | grep -q "static (${{ matrix.variant }})"
+          if [ "${{ matrix.variant }}" = aesni ]; then
+            objdump -d edge | grep -q aesenc
+            strings edge | grep -q "this n2n build needs a CPU with"
+          elif objdump -d edge | grep -q aesenc; then
+            echo "the generic build uses AES-NI instructions" >&2
+            exit 1
+          fi
+          # CentOS 7 has glibc 2.17; a dynamic build from this runner needs 2.34 or later
+          for attempt in 1 2 3; do
+            docker pull -q centos:7 && break
+            sleep $((attempt * 10))
+          done
+          docker run --rm -v "$PWD:/w:ro" centos:7 sh -c \
+            '/w/edge --help | head -1 && /w/supernode -h | head -1 && /w/tools/n2n-keygen user pw | head -1'
+
       - name: Package
         run: |
           mkdir -p dist/n2n
@@ -53,15 +98,16 @@ jobs:
           cp thirdparty/miniupnpc/LICENSE dist/n2n/LICENSE.miniupnpc
           cp thirdparty/libnatpmp/LICENSE dist/n2n/LICENSE.libnatpmp
           cp packages/etc/n2n/edge.conf.sample packages/etc/n2n/supernode.conf.sample dist/n2n/ 2>/dev/null || true
-          tar -C dist -czf n2n-linux-x86_64.tar.gz n2n
+          tar -C dist -czf ${{ matrix.package }}.tar.gz n2n
 
       - uses: actions/upload-artifact@v7
         with:
-          name: n2n-linux-x86_64
-          path: n2n-linux-x86_64.tar.gz
+          name: ${{ matrix.package }}
+          path: ${{ matrix.package }}.tar.gz
 
-      # binaries for the functional test job
+      # binaries for the functional test jobs: the generic package's own
       - uses: actions/upload-artifact@v7
+        if: matrix.variant == 'generic'
         with:
           name: linux-test-binaries
           path: |
@@ -150,7 +196,7 @@ jobs:
 
   tcp-tests:
     name: TCP mode functional tests
-    needs: linux
+    needs: linux-static
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -177,7 +223,7 @@ jobs:
 
   portmap-tests:
     name: Router port mapping functional tests
-    needs: linux
+    needs: linux-static
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -206,7 +252,7 @@ jobs:
 
   failover-tests:
     name: Supernode failover functional tests
-    needs: linux
+    needs: linux-static
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -233,7 +279,7 @@ jobs:
 
   p2p-fallback-tests:
     name: Direct path fallback functional tests
-    needs: linux
+    needs: linux-static
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -260,7 +306,7 @@ jobs:
 
   regression-tests:
     name: Regression tests (TCP auto IP, daemon threads, 3-supernode federation)
-    needs: linux
+    needs: linux-static
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -370,7 +416,11 @@ jobs:
             armeabi-v7a) file edge | grep -q 'ARM, EABI5' ;;
           esac
           "$READELF" -d edge | grep NEEDED
-          ! "$READELF" -d edge supernode | grep NEEDED | grep -v -E 'lib(c|m|dl|log)\.so'
+          # ("! cmd" would not stop the step under bash -e, so test it explicitly)
+          if "$READELF" -d edge supernode | grep NEEDED | grep -v -E 'lib(c|m|dl|log)\.so'; then
+            echo "a binary needs a library other than Android's own" >&2
+            exit 1
+          fi
           strings edge | grep -q -- "-S2 = via TCP"
           strings edge | grep -q -- "--no-port-forwarding"
           strings edge | grep -q -- "/dev/tun"
@@ -398,7 +448,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, linux-cmake, sanitizers, shellcheck, tcp-tests, portmap-tests, failover-tests, p2p-fallback-tests, regression-tests, windows, android]
+    needs: [linux, linux-static, linux-cmake, sanitizers, shellcheck, tcp-tests, portmap-tests, failover-tests, p2p-fallback-tests, regression-tests, windows, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -415,6 +465,7 @@ jobs:
           body_path: .github/release-notes.md
           files: |
             n2n-linux-x86_64.tar.gz
+            n2n-linux-x86_64-aesni.tar.gz
             n2n-windows-x64.zip
             n2n-android-arm64-v8a.tar.gz
             n2n-android-armeabi-v7a.tar.gz
