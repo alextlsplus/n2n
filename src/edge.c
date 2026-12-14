@@ -17,6 +17,7 @@
  */
 
 #include "n2n.h"
+#include "n2n_port_mapping.h"
 
 /* *************************************************** */
 
@@ -180,7 +181,10 @@ static void help (int level) {
             "\n                      "
                "[-e <preferred local IP address>] [-S<level of solitude>]"
             "\n                      "
-               "[--select-rtt]"
+               "[--select-rtt] "
+#ifdef N2N_HAVE_PORT_MAPPING
+               "[--no-port-forwarding]"
+#endif
           "\n\n tap device and       "
                "[-a [static:|dhcp:]<tap IP address>[/<cidr suffix>]] "
             "\n overlay network      "
@@ -232,6 +236,9 @@ static void help (int level) {
           "\n                      [-r]  enable packet forwarding through n2n community"
           "\n                      [-E]  accept multicast MAC addresses"
           "\n            [--select-rtt]  select supernode by round trip time"
+#ifdef N2N_HAVE_PORT_MAPPING
+          "\n    [--no-port-forwarding]  do not ask the router for a UDP port mapping"
+#endif
 #ifndef WIN32
           "\n                      [-f]  do not fork but run in foreground"
 #endif
@@ -292,6 +299,10 @@ static void help (int level) {
                                      "disabled by default\n");
         printf("--select-rtt       | supernode selection based on round trip time (default:\n"
                "                   | by load)\n");
+#ifdef N2N_HAVE_PORT_MAPPING
+        printf("--no-port-forwarding | do not ask the router (NAT-PMP, UPnP) to forward the\n"
+               "                   | edge's UDP port; asked by default for better P2P\n");
+#endif
 
         printf ("\n");
         printf (" TAP DEVICE AND OVERLAY NETWORK CONFIGURATION\n");
@@ -743,6 +754,12 @@ static int setOption (int optkey, char *optargument, n2n_tuntap_priv_config_t *e
             break;
         }
 
+        case '{': /* do not ask the router for a port mapping */ {
+            conf->port_forwarding = 0;
+
+            break;
+        }
+
         case 'h': /* quick reference */ {
             return 2;
         }
@@ -798,6 +815,7 @@ static const struct option long_options[] =
         { "help",                no_argument,       NULL, '@' }, /* internal special character '@' to identify long help case */
         { "select-rtt",          no_argument,       NULL, '[' }, /*                            '['             rtt selection strategy */
         { "management-password", required_argument, NULL, ']' }, /*                            ']'             management port password */
+        { "no-port-forwarding",  no_argument,       NULL, '{' }, /*                            '{'             no router port mapping */
         { NULL,                  0,                 NULL,  0  }
     };
 
@@ -1138,6 +1156,10 @@ int main (int argc, char* argv[]) {
     eee->last_sup = 0; /* if it wasn't zero yet */
     eee->curr_sn = eee->conf.supernodes;
     supernode_connect(eee);
+
+    // let the router forward our port before the supernode hands our address to peers
+    if(eee->port_fwd)
+        n2n_port_fwd_wait(eee->port_fwd, N2N_EDGE_PORT_FWD_WAIT_MS);
     while(runlevel < 5) {
 
         now = time(NULL);

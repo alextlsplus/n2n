@@ -451,6 +451,10 @@ struct peer_info {
     time_t                           last_sent_query;
     SN_SELECTION_CRITERION_DATA_TYPE selection_criterion;
     uint64_t                         last_valid_time_stamp;
+    uint64_t                         p2p_rx_ms;     /* edge: last answer over the direct path (PACKET, REGISTER_ACK) */
+    uint64_t                         p2p_tx_ms;     /* edge: last PACKET sent over the direct path */
+    uint64_t                         p2p_tx_since_ms; /* edge: since when PACKETs are being sent directly without a pause */
+    uint64_t                         p2p_probe_ms;  /* edge: last REGISTER sent to check the direct path */
     char                             *ip_addr;
     uint8_t                          local;
     time_t                           uptime;
@@ -659,6 +663,7 @@ typedef struct n2n_edge_conf {
     uint8_t                  drop_multicast;         /**< Multicast ethernet addresses. */
     uint8_t                  disable_pmtu_discovery; /**< Disable the Path MTU discovery. */
     uint8_t                  allow_p2p;              /**< Allow P2P connection */
+    uint8_t                  port_forwarding;        /**< Ask the router for a UDP port mapping (NAT-PMP, UPnP) */
     uint8_t                  sn_num;                 /**< Number of supernode addresses defined. */
     uint8_t                  tos;                    /** TOS for sent packets */
     char                     *encrypt_key;
@@ -745,6 +750,10 @@ struct n2n_edge {
 
     /* Timers */
     time_t                           last_register_req;                  /**< Check if time to re-register with super*/
+    uint64_t                         sn_reg_sent_ms;                     /**< When the last REGISTER_SUPER was sent (ms) */
+    uint64_t                         sn_answer_ms;                       /**< Last answer (ACK, PONG) from curr_sn (ms) */
+    uint64_t                         sn_probe_ms;                        /**< Last liveness PING to curr_sn (ms) */
+    struct peer_info                 *sn_answer_peer;                    /**< The supernode sn_answer_ms refers to */
     time_t                           last_p2p;                           /**< Last time p2p traffic was received. */
     time_t                           last_sup;                           /**< Last time a packet arrived from supernode. */
     time_t                           last_sweep;                         /**< Last time a sweep was performed. */
@@ -754,6 +763,7 @@ struct n2n_edge {
     struct n2n_edge_stats            stats;                              /**< Statistics */
 
     n2n_resolve_parameter_t          *resolve_parameter;                 /**< Pointer to name resolver's parameter block */
+    struct n2n_port_fwd              *port_fwd;                          /**< Router port mapping thread, NULL if not running */
     uint8_t                          resolution_request;                 /**< Flag an immediate DNS resolution request */
 
     n2n_tuntap_priv_config_t         tuntap_priv_conf;                   /**< Tuntap config */

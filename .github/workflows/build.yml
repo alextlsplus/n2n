@@ -1,6 +1,7 @@
 ---
 # Build and test n2n (tcp-improve) for Linux and Windows.
-# - every push / pull request: build, unit tests, TCP mode functional tests
+# - every push / pull request: build, unit tests, TCP mode, supernode failover, direct path
+#   fallback and router port mapping functional tests
 # - tag "v*" pushed: additionally publish a GitHub release with the binaries
 name: Build
 
@@ -40,7 +41,10 @@ jobs:
           mkdir -p dist/n2n
           cp edge supernode tools/n2n-keygen dist/n2n/
           strip dist/n2n/edge dist/n2n/supernode dist/n2n/n2n-keygen
-          cp doc/TcpMode.md README.md LICENSE dist/n2n/
+          cp doc/TcpMode.md doc/PortMapping.md README.md LICENSE dist/n2n/
+          # BSD-3-Clause: binary distributions carry the notices of the compiled-in libraries
+          cp thirdparty/miniupnpc/LICENSE dist/n2n/LICENSE.miniupnpc
+          cp thirdparty/libnatpmp/LICENSE dist/n2n/LICENSE.libnatpmp
           cp packages/etc/n2n/edge.conf.sample packages/etc/n2n/supernode.conf.sample dist/n2n/ 2>/dev/null || true
           tar -C dist -czf n2n-linux-x86_64.tar.gz n2n
 
@@ -86,6 +90,92 @@ jobs:
           name: tcp-test-logs
           path: ${{ runner.temp }}/testlogs
 
+  portmap-tests:
+    name: Router port mapping functional tests
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-test-binaries
+          path: bin
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y miniupnpd nftables iproute2 iputils-ping python3
+          # the tests start their own miniupnpd inside a network namespace only
+          sudo systemctl disable --now miniupnpd 2>/dev/null || true
+          chmod +x bin/edge bin/supernode
+
+      - name: Run functional tests (NAT-PMP, UPnP IGD, peer-to-peer through a mapping)
+        run: sudo TESTLOG_DIR="$RUNNER_TEMP/portmap-logs" bash scripts/portmap-tests/run.sh bin
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: portmap-test-logs
+          path: ${{ runner.temp }}/portmap-logs
+
+  failover-tests:
+    name: Supernode failover functional tests
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-test-binaries
+          path: bin
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nftables iproute2 iputils-ping python3
+          chmod +x bin/edge bin/supernode
+
+      - name: Run functional tests (stopped or blocked supernode, UDP and TCP, random loss)
+        run: sudo TESTLOG_DIR="$RUNNER_TEMP/failover-logs" bash scripts/failover-tests/run.sh bin
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: failover-test-logs
+          path: ${{ runner.temp }}/failover-logs
+
+  p2p-fallback-tests:
+    name: Direct path fallback functional tests
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-test-binaries
+          path: bin
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nftables iproute2 iputils-ping python3
+          chmod +x bin/edge bin/supernode
+
+      - name: Run functional tests (direct path broken both ways or one way, random loss)
+        run: sudo TESTLOG_DIR="$RUNNER_TEMP/p2p-fallback-logs" bash scripts/p2p-fallback-tests/run.sh bin
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: p2p-fallback-test-logs
+          path: ${{ runner.temp }}/p2p-fallback-logs
+
   windows:
     name: Windows x64 build (MinGW cross-compile)
     runs-on: ubuntu-24.04
@@ -110,10 +200,11 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
           make -j"$(nproc)" edge supernode n2n-keygen
 
-      - name: Check binaries (TCP support compiled in, only system DLLs needed)
+      - name: Check binaries (TCP support and port mapping compiled in, only system DLLs needed)
         run: |
           cd build-win
           strings edge.exe | grep -q -- "-S2 = via TCP"
+          strings edge.exe | grep -q -- "--no-port-forwarding"
           x86_64-w64-mingw32-objdump -p edge.exe supernode.exe | grep "DLL Name" | sort -u
 
       - name: Package
@@ -121,7 +212,10 @@ jobs:
           mkdir -p dist/n2n
           cp build-win/edge.exe build-win/supernode.exe build-win/n2n-keygen.exe dist/n2n/
           x86_64-w64-mingw32-strip dist/n2n/*.exe
-          cp doc/TcpMode.md README.md LICENSE dist/n2n/
+          cp doc/TcpMode.md doc/PortMapping.md README.md LICENSE dist/n2n/
+          # BSD-3-Clause: binary distributions carry the notices of the compiled-in libraries
+          cp thirdparty/miniupnpc/LICENSE dist/n2n/LICENSE.miniupnpc
+          cp thirdparty/libnatpmp/LICENSE dist/n2n/LICENSE.libnatpmp
           cd dist && zip -r ../n2n-windows-x64.zip n2n
 
       - uses: actions/upload-artifact@v7
@@ -132,7 +226,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, tcp-tests, windows]
+    needs: [linux, tcp-tests, portmap-tests, failover-tests, p2p-fallback-tests, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

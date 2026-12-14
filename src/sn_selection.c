@@ -146,7 +146,10 @@ static SN_SELECTION_CRITERION_DATA_TYPE sn_selection_criterion_common_read (n2n_
 static int sn_selection_criterion_sort (peer_info_t *a, peer_info_t *b) {
 
     // comparison function for sorting supernodes in ascending order of their selection_criterion.
-    return (a->selection_criterion - b->selection_criterion);
+    // (not the difference: the 64-bit values do not fit an int, the 'bad' supernode could come first)
+    if(a->selection_criterion < b->selection_criterion)
+        return -1;
+    return (a->selection_criterion > b->selection_criterion) ? 1 : 0;
 }
 
 

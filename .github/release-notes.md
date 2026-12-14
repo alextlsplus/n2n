@@ -1,4 +1,4 @@
-基于 ntop/n2n **3.0 稳定版**，改进了 TCP 模式（`-S2`）。完整说明见 [README](https://github.com/alextlsplus/n2n#readme) 和 [doc/TcpMode.md](https://github.com/alextlsplus/n2n/blob/tcp-improve/doc/TcpMode.md)。
+基于 ntop/n2n **3.0 稳定版**，改进了 TCP 模式（`-S2`）和 P2P 直连成功率。完整说明见 [README](https://github.com/alextlsplus/n2n#readme)、[doc/TcpMode.md](https://github.com/alextlsplus/n2n/blob/tcp-improve/doc/TcpMode.md)、[doc/Failover.md](https://github.com/alextlsplus/n2n/blob/tcp-improve/doc/Failover.md) 和 [doc/PortMapping.md](https://github.com/alextlsplus/n2n/blob/tcp-improve/doc/PortMapping.md)。
 
 ### 下载
 
@@ -9,6 +9,9 @@
 
 ### 主要改进
 
+- 有多个 supernode 时，当前 supernode 停机、端口被封或线路中断，edge 在 4 到 6 秒内切换到下一个（UDP 和 TCP 模式）。
+- edge 之间的直连断了时，3 到 5 秒内改经 supernode 中转（原来 10 到 20 秒）。
+- edge 默认向路由器申请 UDP 端口映射（NAT-PMP、UPnP），对端在对称 NAT 后面时也能 P2P 直连；`--no-port-forwarding` 关闭。
 - TCP 模式改为非阻塞分帧：拥塞时丢包而不是断线，断线后自动重连。
 - 修复 edge 在 TCP 断线时崩溃的问题。
 - Windows 支持 TCP 模式。
@@ -22,4 +25,6 @@ supernode -p 443 -f
 edge -c mynetwork -k mysecretpass -a 192.168.100.1 -l <supernode地址>:443 -S2 -f
 ```
 
-Windows 版是在 Linux 上交叉编译的，CI 只检查了编译和 TCP 功能是否编进去，没有在 Windows 真机上自动测试。
+Windows 版是在 Linux 上交叉编译的，CI 只检查了编译以及 TCP 和端口映射功能是否编进去，没有在 Windows 真机上自动测试。
+
+压缩包里的 `LICENSE.miniupnpc`、`LICENSE.libnatpmp` 是编进程序的两个库的许可证（BSD-3-Clause）。

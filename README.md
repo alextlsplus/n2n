@@ -4,7 +4,7 @@
 
 ## 关于本 fork（tcp-improve 分支）
 
-本仓库 fork 自 [ntop/n2n](https://github.com/ntop/n2n)，基于 **3.0 稳定版**，主要改进 TCP 模式（`-S2`），供个人使用，不向上游提交。
+本仓库 fork 自 [ntop/n2n](https://github.com/ntop/n2n)，基于 **3.0 稳定版**，主要改进 TCP 模式（`-S2`）和 P2P 直连成功率，供个人使用，不向上游提交。
 
 **下载：** 编译好的程序在 [Releases](https://github.com/alextlsplus/n2n/releases/latest) 页面：
 
@@ -15,6 +15,9 @@
 
 **相对 3.0 的改进：**
 
+- **向路由器申请端口映射（NAT-PMP、UPnP）**：edge 默认请局域网里的路由器转发自己的 UDP 端口。映射成功后，即使对端在对称 NAT 后面也能 P2P 直连，否则只能经 supernode 中转。从上游 dev 分支回移并改进：做进 edge 里（上游是单独的 `n2n-portfwd` 工具）、只映射 UDP、映射有一小时期限并定期续期、edge 退出时删除、启动时先拿到映射再注册。miniupnpc 和 libnatpmp 直接编进程序，不需要安装其他库。路由器不支持时 edge 照常工作，启动多等 2 到 3 秒；用 `--no-port-forwarding` 关闭。详见 [doc/PortMapping.md](doc/PortMapping.md)。
+- **supernode 故障时几秒内切换**：edge 配了多个 supernode（多个 `-l`，或从联邦学到）时，当前 supernode 停机、端口被封或线路中断，edge 在 4 到 6 秒内换到下一个，UDP 和 TCP 模式都适用（原来 TCP 模式约 18 到 27 秒，UDP 模式在一种情况下一直停在坏掉的 supernode 上）。edge 在 supernode 2 秒没应答时开始 PING，6 秒没应答就切换。同时修复了上游排序比较函数把 64 位差值截成 `int` 的 bug，它会让刚判为失效的 supernode 排到最前。只改 edge，协议不变。详见 [doc/Failover.md](doc/Failover.md)。
+- **直连失效后几秒内回落中转**：edge 之间的 P2P 直连断了（NAT 映射过期、防火墙变化、网络切换），而两边都还连着 supernode 时，流量在 3 到 5 秒内改经 supernode 中转（原来要 10 到 20 秒，期间丢包）。只有一个方向断时也一样。直连恢复后照常重新打洞回到 P2P。只改 edge，协议不变。详见 [doc/Failover.md](doc/Failover.md#direct-path-fallback-peer-to-peer)。
 - **TCP 模式重写为非阻塞分帧**：每帧只发一次 `send()`；发送了一半的帧会先补发完整；发送缓冲区满时整帧丢弃（等同于 UDP 丢包），不再断开连接。
 - **修复 edge 断线即崩溃的问题**（`FD_ISSET(-1)` 导致 abort）；断线后 1 秒内自动重连并重新注册。
 - **Windows 支持 TCP 模式**。原版在 Windows 上禁用了 TCP，现已改为使用 `WSAGetLastError()` 判断错误，并加锁防止 TAP 线程和主线程的帧交错。
@@ -52,8 +55,14 @@ TCP 模式下所有流量都经过 supernode 中转，没有 P2P 直连。它只
     - 4 Mbit/s、60 ms、乱序切包的劣质链路；
     - 每 15 秒强制断线；
     - 畸形帧和 200 个空连接攻击。
+- 端口映射功能测试（[scripts/portmap-tests](scripts/portmap-tests)），在网络命名空间里用真实的 miniupnpd 模拟家用路由器：一个 edge 在普通家用路由器后面，另一个在对称 NAT 后面，测试以下场景：
+    - 不映射时两者只能经 supernode 中转；
+    - 经 NAT-PMP 或 UPnP 映射后两者 P2P 直连，edge 退出时映射被删除；
+    - 路由器不支持映射时 edge 照常经 supernode 工作。
+- 直连回落测试（[scripts/p2p-fallback-tests](scripts/p2p-fallback-tests)），两个 P2P 直连的 edge，直连双向或单向中断时，要求 5 秒内改经 supernode 中转、直连恢复后回到 P2P；另外在直连上加 10% 随机丢包、单向发流量 60 秒，不能放弃直连。
+- supernode 切换测试（[scripts/failover-tests](scripts/failover-tests)），两个组成联邦的 supernode，UDP 和 TCP 模式下分别让 edge 当前的 supernode 停机、对它封端口，要求 9 秒内切换、中转流量中断不超过 10 秒；另外在 10% 随机丢包下运行 90 秒，edge 不能放弃正常的 supernode。
 
-推送 `v*` 标签时会自动发布 Release。本地运行测试：`sudo scripts/tcp-tests/ci.sh <包含 edge 和 supernode 的目录>`。
+推送 `v*` 标签时会自动发布 Release。本地运行测试：`sudo scripts/tcp-tests/ci.sh <包含 edge 和 supernode 的目录>`；端口映射测试：`sudo scripts/portmap-tests/run.sh <同上>`（需要 miniupnpd 和 nftables）；切换测试：`sudo scripts/failover-tests/run.sh <同上>`，直连回落测试：`sudo scripts/p2p-fallback-tests/run.sh <同上>`（都需要 nftables）。
 
 ---
 

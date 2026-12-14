@@ -83,6 +83,23 @@ N2N_LIB=libn2n.a
 N2N_OBJS=$(patsubst src/%.c, src/%.o, $(wildcard src/*.c))
 N2N_DEPS=$(wildcard include/*.h) $(wildcard src/*.c) Makefile
 
+# router port mapping for the edge: miniupnpc and libnatpmp from thirdparty/
+# are compiled into libn2n, see thirdparty/README.md
+N2N_PORT_MAPPING=@N2N_PORT_MAPPING@
+ifeq ($(N2N_PORT_MAPPING),yes)
+MINIUPNPC_OBJS=$(patsubst %.c, %.o, $(wildcard thirdparty/miniupnpc/src/*.c))
+LIBNATPMP_OBJS=thirdparty/libnatpmp/natpmp.o thirdparty/libnatpmp/getgateway.o
+ifeq ($(CONFIG_TARGET),mingw)
+LIBNATPMP_OBJS+=thirdparty/libnatpmp/wingettimeofday.o
+endif
+N2N_OBJS+=$(MINIUPNPC_OBJS) $(LIBNATPMP_OBJS)
+CFLAGS+=-I./thirdparty/miniupnpc/include -I./thirdparty/libnatpmp -DMINIUPNP_STATICLIB -DNATPMP_STATICLIB
+# the libraries' own build settings (miniupnpc's CMakeLists.txt); their code is
+# kept as released, so their warnings are not ours to fix
+$(MINIUPNPC_OBJS): CFLAGS+=-DMINIUPNPC_SET_SOCKET_TIMEOUT -DMINIUPNPC_GET_SRC_ADDR -D_BSD_SOURCE -D_DEFAULT_SOURCE -w
+$(LIBNATPMP_OBJS): CFLAGS+=-w
+endif
+
 # As source files pass the linter, they can be added here (If all the source
 # is passing the linter tests, this can be refactored)
 LINT_CCODE=\
@@ -228,6 +245,7 @@ endif
 clean:
 	rm -rf $(N2N_OBJS) $(N2N_LIB) $(APPS) $(DOCS) $(COVERAGEDIR)/ *.dSYM *~
 	rm -f tests/*.out src/*.gcno src/*.gcda
+	rm -f thirdparty/miniupnpc/src/*.o thirdparty/libnatpmp/*.o
 	for dir in $(SUBDIRS); do $(MAKE) -C $$dir clean; done
 
 distclean:

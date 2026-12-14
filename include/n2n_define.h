@@ -117,8 +117,27 @@ enum sn_purge {SN_PURGEABLE = 0, SN_UNPURGEABLE = 1};
     HASH_FIND(hh,head,mac,sizeof(n2n_mac_t),out)
 #define N2N_EDGE_SN_HOST_SIZE     48
 #define N2N_EDGE_SUP_ATTEMPTS     3             /* Number of failed attmpts before moving on to next supernode. */
+/* supernode liveness (edge): the current supernode is PINGed once it has not answered
+ * (REGISTER_SUPER_ACK or PONG) for N2N_EDGE_SN_PROBE_MS, then every N2N_EDGE_SN_PROBE_EVERY_MS
+ * (two PINGs at a time after the first one); after N2N_EDGE_SN_DEAD_MS without an answer the
+ * edge moves on to the next supernode. Unanswered REGISTER_SUPERs are repeated every
+ * N2N_EDGE_SN_RETRY_MS, N2N_EDGE_SUP_ATTEMPTS times, before the next supernode is tried. */
+#define N2N_EDGE_SN_PROBE_MS        2000
+#define N2N_EDGE_SN_PROBE_EVERY_MS  1000
+#define N2N_EDGE_SN_DEAD_MS         6000
+#define N2N_EDGE_SN_RETRY_MS        1000
+/* direct path liveness (edge): while PACKETs go to a peer directly, the peer is sent a REGISTER
+ * once nothing (PACKET, REGISTER_ACK) has come back directly for N2N_EDGE_P2P_PROBE_MS, then
+ * every N2N_EDGE_P2P_PROBE_EVERY_MS (two at a time after the first); after N2N_EDGE_P2P_DEAD_MS
+ * without an answer the peer is reached through the supernode again, and the usual hole
+ * punching goes on to restore the direct path */
+#define N2N_EDGE_P2P_PROBE_MS       1000
+#define N2N_EDGE_P2P_PROBE_EVERY_MS  500
+#define N2N_EDGE_P2P_DEAD_MS        3000
+#define N2N_EDGE_P2P_LAST_CHANCE_MS 1000  /* after a PACKET from it came through the supernode */
 #define N2N_PATHNAME_MAXLEN       256
 #define N2N_EDGE_MGMT_PORT        5644
+#define N2N_EDGE_PORT_FWD_WAIT_MS 4000          /* longest wait for a router port mapping before registering */
 #define N2N_SN_MGMT_PORT          5645
 
 enum n2n_mgmt_type {
@@ -131,7 +150,7 @@ enum n2n_mgmt_type {
 
 #define N2N_TCP_BACKLOG_QUEUE_SIZE   64        /* number of concurrently pending connections to be accepted */
                                                /* NOT the number of max. TCP connections                    */
-#define N2N_TCP_CONNECT_TIMEOUT      5         /* seconds an edge waits for its non-blocking connect()     */
+#define N2N_TCP_CONNECT_TIMEOUT      3         /* seconds an edge waits for its non-blocking connect()     */
 #define N2N_TCP_HANDSHAKE_TIMEOUT    30        /* seconds a supernode keeps a TCP connection that has not  */
                                                /* delivered a single complete packet yet                   */
 #define N2N_TCP_IDLE_TIMEOUT         300       /* seconds a supernode keeps a silent TCP connection        */
